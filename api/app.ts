@@ -17,7 +17,7 @@ export function createApp(options: AppOptions) {
   });
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof Error && 'validation' in error) {
-      return reply.code(400).send({ message: 'Invalid filters. Use a positive page, a page size of 10, 20, 30, 40, or 50, asc or desc order, and nonnegative whole subscriber counts.' });
+      return reply.code(400).send({ message: 'Invalid filters. Use a positive page, a page size of 10, 20, 30, 40, or 50, asc, desc or relevance order, a search of at most 200 characters, and nonnegative whole subscriber counts.' });
     }
     request.log.error({ err: error }, 'Profile request failed');
     return reply.code(503).send({ message: 'Profiles are temporarily unavailable. Please try again.' });
@@ -29,7 +29,8 @@ export function createApp(options: AppOptions) {
         properties: {
           page: { type: 'integer', minimum: 1, maximum: 1_000_000, default: 1 },
           pageSize: { type: 'integer', enum: [...PAGE_SIZES], default: 10 },
-          order: { type: 'string', enum: ['asc', 'desc'], default: 'desc' },
+          order: { type: 'string', enum: ['asc', 'desc', 'relevance'], default: 'desc' },
+          q: { type: 'string', maxLength: 200 },
           minSubscribers: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
           maxSubscribers: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
         },

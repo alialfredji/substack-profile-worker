@@ -1,0 +1,54 @@
+---
+title: Fast profile search and publication previews
+description: Indexed keyword search, publication links and previews, and follower counts in the existing directory.
+kind: recap
+localOnly: true
+---
+
+# Fast profile search and publication previews
+
+### Search in the existing directory
+
+<WireframeBlock id="search-surface">
+<Screen surface="browser" caption={"The typo finds the stored handle; original range, order and pagination controls remain."} html={"<div style='padding:16px;box-sizing:border-box;height:100%;display:flex;flex-direction:column;gap:16px'><header style='display:flex;align-items:center;gap:12px'><strong>Directory / Substack</strong><div style='flex:1'></div><a>Profiles</a><a>Queue health</a></header><div style='max-width:720px;width:100%;margin-inline:auto;display:flex;flex-direction:column;gap:16px'><h1>Profiles.</h1><div class='wf-card' style='display:flex;flex-direction:column;gap:12px'><label>Search profiles<input value='alialfreji' /></label><p class='wf-muted'>Includes bios and publication descriptions.</p><div style='display:flex;gap:12px;align-items:end'><label>Minimum<input placeholder='0'/></label><label>Maximum<input placeholder='No limit'/></label><button>Apply filters</button><label>Order results<select><option>Best match</option></select></label></div></div><div style='display:flex;gap:12px;align-items:center'><small>Showing 1 to 1 of 1 match</small><button>Clear filters</button><div style='flex:1'></div><small>10 per page</small></div><article class='wf-card' style='display:flex;flex-direction:column;gap:12px'><h2>Ali Alfredji</h2><small>@alialfredji</small><p>Software Engineer &amp; Product Builder. 10+ years in tech.</p><div><a class='wf-chip'>Modern Builder</a> <button aria-label='Preview Modern Builder'><span data-icon='dots'></span></button></div><hr/><small>221 subscribers · 328 followers</small><a>View profile</a></article></div></div>"} />
+</WireframeBlock>
+
+### Publication preview
+
+<WireframeBlock id="publication-surface">
+<Screen surface="popover" caption={"The actual preview uses the publication logo when available. Hover/focus or the adjacent button opens it; Escape/outside press dismisses it."} html={"<div style='padding:16px;box-sizing:border-box;height:100%;display:flex;flex-direction:column;gap:12px'><div style='display:flex;gap:12px;align-items:center'><span class='wf-box'>M</span><div><strong>Modern Builder</strong><br/><small>alialf.substack.com</small></div></div><p>Practical field notes on building software, products, and workflows with AI. Future proof yourself to be relevant.</p></div>"} />
+</WireframeBlock>
+
+The directory now searches names, handles, bios, and every publication's name and hero text. A 250 ms debounce avoids one request per keystroke; stale requests are aborted and existing cards dim while refreshing. Best match is the initial search order, with subscriber sorting still available.
+
+Publication tags are independent links, not nested inside the profile link. Their previews support keyboard and touch, remain within the viewport, and show a fallback when images or descriptions are unavailable. Follower counts appear beside subscribers; absent counts are not fabricated as zero.
+
+**Scope:** the 13 implementation/documentation files below, compared with the initial working-tree snapshots taken for this task. Unrelated pre-existing worker, discovery, queue-health and frontend work is excluded. This is not a whole-branch recap. No matching approved plan existed.
+
+## Compatibility and search behavior
+
+Run `npm run migrate:search` before keyword search. The migration has already been applied to the local development database. It briefly locks/rewrites the existing profiles table to backfill a stored vector and installs `pg_trgm`; use a maintenance window at larger scale. API requests remain read-only.
+
+Every keyword must match a word prefix. Single-word searches of three or more characters also include name/handle substrings and trigram typos. Names rank above bios, and bios above publication text. Multiword typo correction, semantic search, and accent folding are not implemented. Following counts are not inferred from list lengths.
+
+<Endpoint id="search-endpoint" method="GET" path="/api/profiles" summary="Search the stored directory" change="modified" params={[{"name":"q","in":"query","type":"string, max 200 characters","change":"added","description":"Blank means unfiltered; punctuation-only has no matches."},{"name":"order","in":"query","type":"asc | desc | relevance","change":"modified","was":"asc | desc","description":"Existing API default remains desc; the UI selects relevance when starting a search."}]} responses={[{"status":"200","description":"Existing paginated response plus followerCount and publications on each profile."},{"status":"400","description":"Invalid query parameters."},{"status":"503","description":"Database unavailable; no SQL or credentials returned."}]} />
+
+<DataModel id="search-schema" entities={[{"id":"profiles","name":"profiles","change":"modified","note":"Existing worker writes automatically maintain the generated column.","fields":[{"name":"search_document","type":"tsvector GENERATED STORED","change":"added","note":"GIN index; weighted username/name, bio, publication names and hero text."}]}]} />
+
+## Verification
+
+- TypeScript checks, worker build and frontend build pass.
+- The integration-inclusive suite passes all 50 tests, with no skips.
+- PostgreSQL tests cover backfill/reruns, automatic updates, keyword ranking, typo/prefix/Unicode matching, malformed payloads, multiple publications, safe URLs and exact BIGINT follower counts.
+- Index eligibility is verified on a 10,000-row synthetic fixture.
+- On 1,192 real local profiles, an eight-run HTTP sample measured median 12 ms for `AI` (430 matches), 15 ms for a handle typo, and 6 ms for `software workflows`. This is a local observation, not a scale guarantee.
+- Materializing the result page before JSON extraction removed the initial broad-search bottleneck (roughly 322 ms median).
+- Desktop/mobile screenshots and browser checks verified separate links, keyboard preview, Escape dismissal, viewport bounds, and empty results.
+
+See [the profile browser reference](../../PROFILE_BROWSER.md) for the full query semantics and migration runbook.
+
+<FileTree id="changed-files" title="This task's changes" entries={[{"path":"api/contracts.ts","change":"modified","note":"Search order/query, publications, followerCount."},{"path":"api/app.ts","change":"modified","note":"Validated q and relevance order."},{"path":"api/profiles.ts","change":"modified","note":"Indexed matching/ranking, page-first projection, safe publication DTOs."},{"path":"frontend/src/App.tsx","change":"modified","note":"Debounced search, counts, independent profile/publication links."},{"path":"frontend/src/PublicationTag.tsx","change":"added","note":"Hover, keyboard and button preview."},{"path":"frontend/src/styles.css","change":"modified","note":"Existing monochrome style, responsive tags and preview."},{"path":"migrations/002-profile-search.sql","change":"added","note":"Stored vector, helper function, trigram extension and GIN indexes."},{"path":"scripts/migrate-profile-search.mjs","change":"added","note":"Explicit writer-connection migration command."},{"path":"package.json","change":"modified","note":"migrate:search script; no added dependency."},{"path":"tests/profile-search.test.ts","change":"added"},{"path":"tests/profile-search.integration.test.ts","change":"added"},{"path":"README.md","change":"modified"},{"path":"docs/PROFILE_BROWSER.md","change":"modified"}]} />
+
+## Key changes
+
+<TabsBlock id="key-changes" orientation="horizontal" tabs={[{"id":"schema-evidence","label":"Stored search","blocks":[{"id":"generated-vector","type":"annotated-code","data":{"filename":"migrations/002-profile-search.sql","language":"sql","code":"ALTER TABLE profiles ADD COLUMN IF NOT EXISTS search_document tsvector\n  GENERATED ALWAYS AS (profile_search_document(username, full_name, description, payload)) STORED;\nCREATE INDEX IF NOT EXISTS profiles_search_document_idx ON profiles USING gin(search_document);\nCREATE INDEX IF NOT EXISTS profiles_username_trgm_idx ON profiles USING gin(lower(username) public.gin_trgm_ops);\nCREATE INDEX IF NOT EXISTS profiles_name_trgm_idx ON profiles USING gin(lower(full_name) public.gin_trgm_ops);","annotations":[{"lines":"1-2","note":"Backfills existing profiles and stays synchronized with future saves."},{"lines":"3-5","note":"Separate keyword and name indexes avoid JSON scanning in predicates."}]}}]},{"id":"contract-evidence","label":"API contract","blocks":[{"id":"query-contract-diff","type":"diff","data":{"filename":"api/contracts.ts","language":"typescript","mode":"split","before":"  order: 'asc' | 'desc';","after":"  order: 'asc' | 'desc' | 'relevance';\n  q?: string;","annotations":[{"side":"after","lines":"1-2","note":"Additive search contract; existing callers retain subscriber sorting."}]}}]},{"id":"interaction-evidence","label":"Preview interaction","blocks":[{"id":"preview-activation","type":"annotated-code","data":{"filename":"frontend/src/PublicationTag.tsx","language":"tsx","code":"      <a href={publication.url} target=\"_blank\" rel=\"noopener noreferrer\" onFocus={show}\n        aria-describedby={position ? id : undefined} aria-label={`${publication.name} (opens in a new tab)`}>\n        <span>{publication.name}</span><ArrowSquareOut size={12} aria-hidden=\"true\" />\n      </a>\n      <button type=\"button\" aria-label={`Preview ${publication.name}`} aria-expanded={Boolean(position)}\n        aria-controls={position ? id : undefined} onClick={() => position ? close() : show()}>\n        <Info size={14} aria-hidden=\"true\" />\n      </button>","annotations":[{"lines":"1-4","note":"The tag remains a real publication link; focus also exposes descriptive context."},{"lines":"5-8","note":"Separate preview activation works with touch and keyboard."}]}}]}]} />

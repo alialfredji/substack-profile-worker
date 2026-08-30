@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowDown, ArrowSquareOut, ArrowUp, ArrowLeft, ArrowRight, Database, SlidersHorizontal, StackSimple, Users, X } from '@phosphor-icons/react';
+import { ArrowDown, ArrowSquareOut, ArrowUp, ArrowLeft, ArrowRight, Database, MagnifyingGlass, SlidersHorizontal, StackSimple, Users, X } from '@phosphor-icons/react';
 import type { ProfileCard, ProfileQuery, ProfilesResponse } from '../../api/contracts';
 import { PAGE_SIZES } from '../../api/contracts';
 import { QueueHealth } from './QueueHealth';
+import { PublicationTag } from './PublicationTag';
 
 const number = new Intl.NumberFormat('en-US');
 
@@ -12,8 +13,7 @@ function Card({ profile }: { profile: ProfileCard }) {
   const hasImage = Boolean(profile.avatarUrl) && imageState !== 'failed';
   const initials = profile.name.split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
   return (
-    <a className="profile-card" href={profile.profileUrl} target="_blank" rel="noopener noreferrer"
-      aria-label={`Open ${profile.name} on Substack (opens in a new tab)`}>
+    <article className="profile-card">
       <div className="card-top">
         <div className={`avatar${hasImage && imageState === 'loading' ? ' avatar-loading' : ''}`} aria-hidden="true">
           {(!hasImage || imageState !== 'loaded') && <span>{initials}</span>}
@@ -21,20 +21,27 @@ function Card({ profile }: { profile: ProfileCard }) {
             className={imageState === 'loaded' ? 'loaded' : ''} referrerPolicy="no-referrer"
             onLoad={() => setImageState('loaded')} onError={() => setImageState('failed')} />}
         </div>
-        <div className="identity"><h2>{profile.name}</h2><span>@{profile.username}</span></div>
+        <div className="identity"><h2><a className="profile-link" href={profile.profileUrl} target="_blank" rel="noopener noreferrer"
+          aria-label={`Open ${profile.name} on Substack (opens in a new tab)`}>{profile.name}</a></h2><span>@{profile.username}</span></div>
         <ArrowSquareOut className="external-icon" size={18} aria-hidden="true" />
       </div>
       <p className={`bio${profile.description ? '' : ' missing'}`}>{profile.description ?? 'This profile has no bio yet.'}</p>
+      {profile.publications.length > 0 && <div className="publication-tags" aria-label="Publications">
+        {profile.publications.map(publication => <PublicationTag key={publication.url} publication={publication} />)}
+      </div>}
       <div className="card-bottom">
+        <div className="audience-counts">
         <span className="subscribers"><Users size={16} aria-hidden="true" />
           <strong>{profile.subscriberCount === null ? 'Not available' : number.format(BigInt(profile.subscriberCount))}</strong>
           <span>subscribers</span>
           {profile.subscriberCount === '0' && <span>({profile.subscriberCountVisibility === 'hidden'
             ? 'hidden' : profile.subscriberCountVisibility === 'public' ? 'not hidden' : 'visibility unknown'})</span>}
         </span>
+        <span className="subscribers followers"><strong>{profile.followerCount === null ? 'Not available' : number.format(BigInt(profile.followerCount))}</strong><span>followers</span></span>
+        </div>
         <span className="visit">View profile <ArrowRight size={14} aria-hidden="true" /></span>
       </div>
-    </a>
+    </article>
   );
 }
 
@@ -71,19 +78,32 @@ function Profiles() {
   const [query, setQuery] = useState<ProfileQuery>({ page: 1, pageSize: 10, order: 'desc' });
   const [minimum, setMinimum] = useState('');
   const [maximum, setMaximum] = useState('');
+  const [search, setSearch] = useState('');
   const [validation, setValidation] = useState('');
   const [result, setResult] = useState<{ query: ProfileQuery; data?: ProfilesResponse; error?: string }>();
   const [retry, setRetry] = useState(0);
   const loading = result?.query !== query;
-  const data = !loading ? result?.data : undefined;
+  const data = result?.data;
   const error = !loading ? result?.error : undefined;
-  const filtered = query.minSubscribers !== undefined || query.maxSubscribers !== undefined;
+  const filtered = Boolean(query.q) || query.minSubscribers !== undefined || query.maxSubscribers !== undefined;
+
+  useEffect(() => {
+    const timeout = setTimeout(() => {
+      const q = search.trim();
+      setQuery(current => (current.q ?? '') === q ? current : {
+        ...current, q: q || undefined, page: 1,
+        order: q && !current.q ? 'relevance' : !q && current.order === 'relevance' ? 'desc' : current.order,
+      });
+    }, 250);
+    return () => clearTimeout(timeout);
+  }, [search]);
 
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams({ page: String(query.page), pageSize: String(query.pageSize), order: query.order });
     if (query.minSubscribers !== undefined) params.set('minSubscribers', String(query.minSubscribers));
     if (query.maxSubscribers !== undefined) params.set('maxSubscribers', String(query.maxSubscribers));
+    if (query.q) params.set('q', query.q);
     async function load() {
       try {
         const response = await fetch(`/api/profiles?${params}`, { signal: controller.signal });
@@ -120,8 +140,8 @@ function Profiles() {
   }
 
   function clearRange() {
-    setMinimum(''); setMaximum(''); setValidation('');
-    setQuery({ page: 1, pageSize: query.pageSize, order: query.order });
+    setMinimum(''); setMaximum(''); setValidation(''); setSearch('');
+    setQuery({ page: 1, pageSize: query.pageSize, order: query.order === 'relevance' ? 'desc' : query.order });
   }
 
   function changePage(page: number) {
@@ -143,6 +163,15 @@ function Profiles() {
         </section>
 
         <section className="filter-panel" aria-label="Profile filters">
+          <div className="search-control">
+            <label htmlFor="profile-search">Search profiles</label>
+            <div className="search-input-wrap"><MagnifyingGlass size={18} aria-hidden="true" />
+              <input id="profile-search" type="search" placeholder="Name, @username, bio, or publication" maxLength={200}
+                value={search} onChange={event => setSearch(event.target.value)} aria-describedby="search-help" autoComplete="off" />
+              {search && <button type="button" aria-label="Clear search" onClick={() => setSearch('')}><X size={16} aria-hidden="true" /></button>}
+            </div>
+            <p id="search-help">Includes bios and publication descriptions. Single-word name searches also handle typos (3+ characters).</p>
+          </div>
           <div className="filter-heading"><SlidersHorizontal size={17} aria-hidden="true" /><h2>Subscriber range</h2></div>
           <form onSubmit={applyRange} className="filters">
             <div className="range-fields">
@@ -151,10 +180,11 @@ function Profiles() {
               <label>Maximum<input type="number" min="0" max={Number.MAX_SAFE_INTEGER} step="1" inputMode="numeric" placeholder="No limit" value={maximum} onChange={event => { setMaximum(event.target.value); setValidation(''); }} aria-describedby={validation ? 'range-error' : undefined} aria-invalid={Boolean(validation)} /></label>
               <button type="submit" className="button primary">Apply filters</button>
             </div>
-            <div className="sort-control"><label htmlFor="sort">Order by subscribers</label><div className="select-wrap">
-              {query.order === 'desc' ? <ArrowDown size={16} aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
+            <div className="sort-control"><label htmlFor="sort">{query.q ? 'Order results' : 'Order by subscribers'}</label><div className="select-wrap">
+              {query.order === 'relevance' ? <MagnifyingGlass size={16} aria-hidden="true" /> : query.order === 'desc' ? <ArrowDown size={16} aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
               <select id="sort" value={query.order} onChange={event => setQuery({ ...query, page: 1, order: event.target.value as ProfileQuery['order'] })}>
-                <option value="desc">Highest first</option><option value="asc">Lowest first</option>
+                {query.q && <option value="relevance">Best match</option>}
+                <option value="desc">Highest subscribers</option><option value="asc">Lowest subscribers</option>
               </select>
             </div></div>
           </form>
@@ -164,7 +194,7 @@ function Profiles() {
         <section ref={resultsRef} id="profiles" className="results" aria-label="Profiles" aria-busy={loading} tabIndex={-1}>
           <div className="results-toolbar">
             <div className="results-info">
-              <span className="showing">{data ? data.total > 0 ? <>Showing <strong>{first} to {last}</strong> of {number.format(data.total)}</> : 'No profiles to show' : loading ? 'Loading collection…' : 'Collection unavailable'}</span>
+              <span className="showing">{loading ? query.q ? 'Searching profiles…' : 'Loading collection…' : data ? data.total > 0 ? <>Showing <strong>{first} to {last}</strong> of {number.format(data.total)}{query.q ? data.total === 1 ? ' match' : ' matches' : ''}</> : 'No profiles to show' : 'Collection unavailable'}</span>
               {filtered && <button className="clear-button" onClick={clearRange}><X size={13} aria-hidden="true" /> Clear filters</button>}
             </div>
             <div className="results-actions">
@@ -176,10 +206,10 @@ function Profiles() {
           </div>
           <p className="sr-only" role="status">{loading ? 'Loading profiles' : error ? 'Could not load profiles' : `${data?.total ?? 0} profiles. Page ${query.page}.`}</p>
 
-          {loading ? <div className="profile-grid" aria-hidden="true">{Array.from({ length: query.pageSize ?? 10 }, (_, i) => <div className="skeleton-card" key={i}><div className="skeleton-head"><div className="skeleton-avatar" /><div className="skeleton-name" /></div><div className="skeleton-line" /><div className="skeleton-line short" /><div className="skeleton-foot" /></div>)}</div>
+          {loading && !data ? <div className="profile-grid" aria-hidden="true">{Array.from({ length: query.pageSize ?? 10 }, (_, i) => <div className="skeleton-card" key={i}><div className="skeleton-head"><div className="skeleton-avatar" /><div className="skeleton-name" /></div><div className="skeleton-line" /><div className="skeleton-line short" /><div className="skeleton-foot" /></div>)}</div>
             : error ? <div className="empty-state" role="alert"><Database size={28} /><h2>Connection interrupted</h2><p>{error}</p><button className="button primary" onClick={() => { setResult(undefined); setRetry(current => current + 1); }}>Try again</button></div>
-            : data?.profiles.length ? <div className="profile-grid">{data.profiles.map(profile => <Card key={`${profile.id}:${profile.avatarUrl}`} profile={profile} />)}</div>
-            : <div className="empty-state"><Users size={30} /><h2>{filtered ? 'No profiles in this range' : 'Your collection starts here'}</h2><p>{filtered ? 'Try a wider subscriber range to find more people.' : 'Run the profile worker to collect your first Substack profiles.'}</p>{filtered && <button className="button" onClick={clearRange}>Clear filters</button>}</div>}
+            : data?.profiles.length ? <div className={`profile-grid${loading ? ' refreshing' : ''}`}>{data.profiles.map(profile => <Card key={`${profile.id}:${profile.avatarUrl}`} profile={profile} />)}</div>
+            : <div className="empty-state"><Users size={30} /><h2>{filtered ? 'No matching profiles' : 'Your collection starts here'}</h2><p>{filtered ? 'Try fewer keywords or a wider subscriber range.' : 'Run the profile worker to collect your first Substack profiles.'}</p>{filtered && <button className="button" onClick={clearRange}>Clear filters</button>}</div>}
 
           <Pagination label="Profile pagination bottom" page={query.page} data={data} loading={loading} onChange={changePage} />
         </section>

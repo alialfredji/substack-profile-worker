@@ -3,18 +3,20 @@
 Implemented as a local read-only application. `api/` contains Fastify and SQL;
 `frontend/` contains React, native CSS and Vite. The existing worker stays in `src/`.
 One root npm package/lockfile manages all dependencies; this is not yet a monorepo.
-No worker or queue code is imported at API startup. No database writes or migrations
-are needed. The API connection sets PostgreSQL `default_transaction_read_only=on`.
+No worker or queue code is imported at API startup. The API connection sets PostgreSQL
+`default_transaction_read_only=on`. Keyword search requires the explicit, additive
+`npm run migrate:search` migration before use; the API never performs schema writes.
 
 ## API
 
-`GET /api/profiles?page=1&pageSize=20&order=desc&minSubscribers=100&maxSubscribers=500`
+`GET /api/profiles?q=AI&page=1&pageSize=20&order=relevance&minSubscribers=100&maxSubscribers=500`
 
 | Parameter | Behavior |
 | --- | --- |
 | `page` | Integer from 1 to 1,000,000; default 1. |
 | `pageSize` | One of 10, 20, 30, 40, or 50; default 10. |
-| `order` | `asc` or `desc`; default `desc`, sorting by numeric subscriber count. |
+| `order` | `asc` or `desc` by numeric subscribers, or `relevance` for best match. API default `desc`; UI selects `relevance` when starting a search. With no search, `relevance` falls back to `desc`. |
+| `q` | Optional search text, at most 200 characters. Whitespace-only is unfiltered; punctuation-only matches nothing. |
 | `minSubscribers` | Optional inclusive nonnegative safe integer. |
 | `maxSubscribers` | Optional inclusive nonnegative safe integer; must be >= minimum. |
 
@@ -24,9 +26,21 @@ return 404. Responses have `Cache-Control: no-store`.
 
 The response contains `profiles`, `page`, `pageSize`, `total`, and `totalPages`.
 Each profile exposes `id`, `username`, `name`, `description`, `subscriberCount`, `subscriberCountVisibility`,
-`avatarUrl`, `profileUrl`, and ISO `updatedAt`. IDs and subscriber counts are decimal
+`followerCount`, `publications`, `avatarUrl`, `profileUrl`, and ISO `updatedAt`. IDs and counts are decimal
 strings to preserve PostgreSQL BIGINT precision; unknown counts are `null`.
 Missing names fall back to the username; blank descriptions become `null`.
+
+`followerCount` reads the numeric, nonnegative integer `payload.followerCount` without
+rounding through JavaScript numbers. Missing, string, negative or fractional values
+are unknown (`null`), not zero. Following counts are not inferred from relationship
+list length: no `followingCount` was present in the inspected local collection.
+
+`publications` comes only from `payload.publicationUsers[].publication`, not subscriptions.
+Each entry contains `name`, `url`, `imageUrl`, and `heroText`. Multiple destinations
+are retained, duplicate URLs removed, and unusable destinations omitted. A valid custom
+domain is preferred over `https://<subdomain>.substack.com/`; image URLs must be HTTPS
+without credentials. Missing logos use an initial and missing descriptions are labeled.
+Only these fields are projected, never entire publication objects or raw profile payloads.
 
 Subscriber visibility is `public` when raw `payload.subscriberCount` is numeric,
 `hidden` when it is explicitly null and `subscriberCountString` is “See subscribers”,
@@ -46,8 +60,47 @@ The profile ID is the deterministic tie-breaker. A single statement returns the
 count and page from one PostgreSQL snapshot, including totals for empty pages.
 No request returns more than 50 profiles. Pagination uses LIMIT/OFFSET, so concurrent
 worker updates can shift records between requests; this is not a frozen snapshot.
-Counts/sorting scan matching rows; indexing/cursor pagination can be considered if
-collection growth makes this noticeably slow. No speculative index was added.
+The limited result page is materialized before JSON projection, so PostgreSQL only
+unpacks payloads for displayed profiles, even when a broad search matches many rows.
+
+## Search design and migration
+
+Run `npm run migrate:search` using the writer `DATABASE_URL`, not `API_DATABASE_URL`.
+`migrations/002-profile-search.sql` installs `pg_trgm` in `public`, adds the generated
+`search_document` column and three GIN indexes. The vector combines username/name
+(weight A), bio (B), and all publication names/hero texts (C). Existing rows are
+backfilled; inserts and updates recompute it automatically, including from older workers.
+The migration is transactional and rerunnable. Initial column creation rewrites/locks
+the table; use a maintenance window at larger scale. Lock waits are capped at five
+seconds and the statement timeout at five minutes. Failures roll back; retry after
+resolving contention. The helper function belongs to the profiles schema. Changing
+its expression later requires a new migration/backfill, not merely replacing the function.
+
+Search uses PostgreSQL's `simple` dictionary to retain short keywords and non-English
+names. Every alphanumeric query token must match a word prefix somewhere in the
+indexed fields. For a single token of three or more characters, indexed lowercase
+name/handle substring and trigram similarity matches are also included (the standard
+`pg_trgm` similarity threshold is 0.3). Leading `@` is ignored. SQL parameters and
+alphanumeric-only tsquery construction prevent input from becoming SQL, wildcards,
+or full-text operators. Case is ignored; accents are not stripped. This is lexical
+search, not semantic search, and multiword queries do not receive typo correction.
+
+Best match orders exact names/handles first, keyword matches next, then name-only
+partial/fuzzy matches. Weighted full-text rank and name similarity break ties before
+subscriber count and profile ID. Explicit subscriber sorting overrides relevance.
+Exact result totals still process every matching index entry; extremely broad queries
+and deep OFFSET pages can get slower as the collection grows.
+
+On 1,192 local profiles (2026-08-31), a ten-run query sample measured approximately
+12 ms median for `AI` (430 matches), 13 ms for `alialfreji` (one typo match), and
+5 ms for `software workflows`. These are local warm-run observations, not a scale SLA.
+The `AI` query initially took about 322 ms because JSON projection happened before
+pagination; limiting/materializing the page removed that cost. Tests separately
+verify index eligibility on a 10,000-row synthetic fixture, not production throughput.
+
+Sources: [PostgreSQL GIN text search](https://www.postgresql.org/docs/16/textsearch-indexes.html),
+[stored search vectors](https://www.postgresql.org/docs/16/textsearch-tables.html),
+and [trigram indexes and similarity](https://www.postgresql.org/docs/17/pgtrgm.html).
 
 ## Running and verifying
 
@@ -64,6 +117,9 @@ tests cover empty tables, both sort orders, duplicate counts, BIGINT precision,
 NULL/zero counts, inclusive ranges, all five page sizes, page boundaries without
 overlap or skipped records, and the narrow response shape.
 The API skips these database tests when the environment variable is absent.
+Search tests additionally cover migration backfill/reruns, automatic refresh,
+weighted ranking, substring/typo/prefix/Unicode queries, short terms, punctuation,
+multiple publications, invalid payload shapes, count precision, and index eligibility.
 
 ## Queue Health navigation
 
@@ -86,7 +142,16 @@ and count badge. On narrow screens the controls wrap below the summary. Right-al
 pagination below the cards shares the same page state and moves focus
 and scroll position to the refreshed results. Changing page size resets to page 1
 while preserving filters and order; changing or clearing filters preserves page size.
-Loading skeletons match the selected page size. Avatars use native lazy loading and
+Search debounces by 250 ms, resets to page 1, and preserves subscriber bounds/page size.
+Existing cards stay visible but dimmed while results refresh; obsolete requests are
+aborted. Clear search preserves subscriber filters; Clear filters resets search and
+bounds, retaining page size. Clearing a relevance search restores highest subscribers.
+Publication tags are independent links above a stretched profile link (no nested anchors).
+Hover/focus opens a viewport-bounded preview; the adjacent preview button supports
+touch and keyboard activation. Escape, outside press, scrolling the page, or leaving
+the preview dismisses it. Images load only when a preview opens. The existing light,
+monochrome design is preserved rather than introducing a new theme or component library.
+Initial loading skeletons match the selected page size. Avatars use native lazy loading and
 asynchronous decoding, with a fixed-size initials placeholder that pulses until
 load or failure. Loaded photos fade in; failed photos retain initials. Reduced-motion
 preferences disable the pulse and fade.

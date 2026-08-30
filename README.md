@@ -62,6 +62,7 @@ With PostgreSQL running and some profiles collected:
 
 ```sh
 npm ci
+npm run migrate:search
 npm run dev:web
 ```
 
@@ -73,8 +74,13 @@ loopback because this local tool has no authentication.
 The homepage defaults to 10 profile cards per page, with a dropdown for 10, 20, 30,
 40, or 50. The results toolbar shows the visible range on the left, with the page-size
 dropdown and pagination aligned on the right. Pagination also appears at the bottom
-right after the cards. Each card has name, handle, bio, photo
-and stored subscriber count. Click a card to open Substack in a new tab. Sort highest/lowest
+right after the cards. Search by name, username, bio, or publication name/description;
+results update after a 250 ms typing pause and default to best match. Single-word
+name/handle searches of at least three characters also match substrings and typos.
+Each card has name, handle, bio, photo, stored subscriber and follower counts.
+Publication tags open the publication; hover, keyboard focus, or the preview button
+shows its logo and description. Multiple publications appear as separate tags.
+Click the rest of a card to open its profile in a new tab. Sort highest/lowest
 first, or apply an inclusive minimum/maximum subscriber range; leave either bound
 blank for no limit. Changing filters, order, or page size resets to page 1; changing
 or clearing filters preserves page size. Unknown counts sort
@@ -92,8 +98,13 @@ npm run start:web
 
 Open [localhost:3001](http://localhost:3001). `DATABASE_URL` is shared with the worker;
 the API uses its own read-only connection pool. `API_PORT` optionally changes the
-Fastify port; the development Vite proxy expects port 3001. No schema migration is
-required. The existing Docker image continues to run the worker only.
+Fastify port; the development Vite proxy expects port 3001. Run `npm run migrate:search`
+once before searching an existing database. This additive migration uses `DATABASE_URL`
+with write/extension privileges, installs `pg_trgm`, backfills the stored search vector,
+and creates its indexes. It briefly locks the profiles table; on a large database,
+schedule a maintenance window. A lock timeout rolls back safely; rerun the command.
+The API remains read-only and never runs migrations. The existing Docker image
+continues to run the worker only.
 
 The project still has one npm package and lockfile, with separate `api/` and
 `frontend/` folders so a future workspace split is straightforward. See

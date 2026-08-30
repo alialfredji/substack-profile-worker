@@ -1,11 +1,20 @@
 export const PAGE_SIZES = [10, 20, 30, 40, 50] as const;
 
+export interface ProfilePublication {
+  name: string;
+  url: string;
+  imageUrl: string | null;
+  heroText: string | null;
+}
+
 export interface ProfileCard {
   id: string;
   username: string;
   name: string;
   description: string | null;
   subscriberCount: string | null;
+  followerCount: string | null;
+  publications: ProfilePublication[];
   subscriberCountVisibility: 'hidden' | 'public' | 'unknown';
   avatarUrl: string | null;
   profileUrl: string;
@@ -23,7 +32,8 @@ export interface ProfilesResponse {
 export interface ProfileQuery {
   page: number;
   pageSize?: number;
-  order: 'asc' | 'desc';
+  order: 'asc' | 'desc' | 'relevance';
+  q?: string;
   minSubscribers?: number;
   maxSubscribers?: number;
 }

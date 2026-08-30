@@ -16,6 +16,7 @@
     "build:worker": "tsc",
     "build:web": "tsc -p api/tsconfig.json && tsc -p frontend/tsconfig.json && vite build --config frontend/vite.config.ts",
     "check": "tsc --noEmit && tsc -p api/tsconfig.json --noEmit && tsc -p frontend/tsconfig.json",
+    "migrate:search": "node --env-file-if-exists=.env scripts/migrate-profile-search.mjs",
     "test": "node --import tsx --test tests/*.test.ts",
     "start": "node --env-file-if-exists=.env dist/main.js",
     "start:web": "node --env-file-if-exists=.env dist/api/main.js",
