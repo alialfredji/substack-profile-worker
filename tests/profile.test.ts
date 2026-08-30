@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createSubstackClient, SubstackHttpError, SubstackTimeoutError } from '@alialf/substack-api';
-import { normalizeUsername, profileUsername } from '../src/features/profile/queue.js';
-import { handleProfileJob, processProfile } from '../src/features/profile/worker.js';
+import { boss, database } from '../src/database.js';
+import { enqueueProfile, normalizeUsername, profileUsername } from '../src/features/profile/queue.js';
+import { enqueueSubscriptionAuthors, handleProfileJob, processProfile } from '../src/features/profile/worker.js';
 
 const payload = { id: 123, handle: 'example', name: 'Example', bio: null,
   subscriberCount: '1K+', subscriberCountNumber: 1234, extraField: { preserved: true } };
@@ -12,6 +13,8 @@ const clientFor = (body: unknown, status = 200) => createSubstackClient({
   fetchImpl: async () => Response.json(body, { status }),
 });
 const fetchProfile = () => processProfile(job.data, undefined, clientFor(payload));
+const subscription = (author: unknown) => ({ id: 1, user_id: payload.id,
+  publication: { id: 999, name: 'Publication', author_id: 999, author } });
 
 test('normalizes handles and profile URLs; supports old queue payloads', () => {
   for (const input of [' Example ', '@Example', 'https://substack.com/@Example/',
@@ -140,4 +143,100 @@ test('interrupted jobs cannot save and remain eligible for queue retry', async (
     async () => { assert.fail('must not save after cancellation'); });
   assert.equal(result.status, 'failed');
   assert.equal(result.output.code, 'JOB_INTERRUPTED');
+});
+
+test('missing, null, or empty subscriptions save without querying or enqueueing authors', async (t) => {
+  t.mock.method(database, 'query', async () => { assert.fail('must not query authors'); });
+  t.mock.method(boss, 'send', async () => { assert.fail('must not enqueue authors'); });
+  for (const subscriptions of [undefined, null, []]) {
+    let saved = false;
+    const result = await handleProfileJob(job,
+      () => processProfile(job.data, undefined, clientFor({ ...payload, subscriptions })),
+      async () => { saved = true; });
+    assert.equal(saved, true);
+    assert.equal(result.status, 'completed');
+  }
+});
+
+test('subscription discovery uses nested authors and skips duplicates, self, stored, and invalid authors', async (t) => {
+  const queries: unknown[][] = [];
+  const sends: unknown[][] = [];
+  t.mock.method(database, 'query', async (...args: unknown[]) => {
+    queries.push(args);
+    return { rows: [{ profile_id: '30' }] };
+  });
+  t.mock.method(boss, 'send', async (...args: unknown[]) => { sends.push(args); return 'queued'; });
+  const authors = [
+    { id: 10, handle: '@First' }, { id: 10, handle: 'first' },
+    { id: 20, handle: 'second' }, { id: 30, handle: 'stored' },
+    { id: payload.id, handle: payload.handle },
+    null, undefined, 'not an author', {}, { id: 40 }, { handle: 'missing-id' },
+    { id: 0, handle: 'zero' }, { id: -1, handle: 'negative' },
+    { id: 1.5, handle: 'fraction' }, { id: '50', handle: 'string-id' },
+    { id: 60, handle: '' }, { id: 70, handle: '../invalid' },
+  ];
+  const profile = await processProfile(job.data, undefined,
+    clientFor({ ...payload, subscriptions: authors.map(subscription) }));
+  await enqueueSubscriptionAuthors(profile);
+  assert.deepEqual(queries, [
+    ['SELECT profile_id FROM profiles WHERE profile_id = ANY($1::bigint[])', [[10, 20, 30]]],
+  ]);
+  assert.deepEqual(sends, [
+    ['profile', { username: 'first', profileId: 10 }, { id: '00000000-0000-8000-8000-00000000000a' }],
+    ['profile', { username: 'second', profileId: 20 }, { id: '00000000-0000-8000-8000-000000000014' }],
+  ]);
+});
+
+test('enqueue preserves optional profile IDs and keeps username-only jobs compatible', async (t) => {
+  const sends: unknown[][] = [];
+  t.mock.method(boss, 'send', async (...args: unknown[]) => { sends.push(args); return 'queued'; });
+  await enqueueProfile({ username: '@Example' });
+  await enqueueProfile({ username: '@Example', profileId: 123 });
+  await enqueueProfile({ username: 'renamed', profileId: 123 });
+  await enqueueProfile({ username: 'largest-id', profileId: Number.MAX_SAFE_INTEGER });
+  assert.deepEqual(sends, [
+    ['profile', { username: 'example' }],
+    ['profile', { username: 'example', profileId: 123 }, { id: '00000000-0000-8000-8000-00000000007b' }],
+    ['profile', { username: 'renamed', profileId: 123 }, { id: '00000000-0000-8000-8000-00000000007b' }],
+    ['profile', { username: 'largest-id', profileId: Number.MAX_SAFE_INTEGER }, { id: '00000000-0000-8000-801f-ffffffffffff' }],
+  ]);
+  for (const profileId of [0, -1, 1.5, NaN, Infinity]) {
+    assert.throws(() => enqueueProfile({ username: 'example', profileId }));
+  }
+});
+
+test('enqueue failures happen after saving and retry with sanitized failure details', async () => {
+  for (const [code, status] of [['ECONNRESET', 'failed'], ['42501', 'deadletter']]) {
+    const events: string[] = [];
+    const result = await handleProfileJob(job, fetchProfile,
+      async () => { events.push('save'); },
+      async () => {
+        events.push('enqueue');
+        throw Object.assign(new Error('secret queue connection details'), { code });
+      });
+    assert.deepEqual(events, ['save', 'enqueue']);
+    assert.equal(result.status, status);
+    assert.equal(result.output.stage, 'enqueue');
+    assert.equal(result.output.saved, true);
+    assert.equal(result.output.willRetry, status === 'failed');
+    assert.ok(!JSON.stringify(result).includes('secret'));
+  }
+  const result = await handleProfileJob(job, fetchProfile, async () => {}, async () => {});
+  assert.equal(result.status, 'completed');
+});
+
+test('save failures and cancellation prevent author enqueueing', async () => {
+  const mustNotEnqueue = async () => { assert.fail('must not enqueue authors'); };
+  const failure = await handleProfileJob(job, fetchProfile, async () => {
+    throw Object.assign(new Error('disconnected'), { code: 'ECONNRESET' });
+  }, mustNotEnqueue);
+  assert.equal(failure.output.stage, 'save');
+  assert.equal(failure.status, 'failed');
+
+  const controller = new AbortController();
+  const cancelled = await handleProfileJob({ ...job, signal: controller.signal }, fetchProfile,
+    async () => { controller.abort(); }, mustNotEnqueue);
+  assert.equal(cancelled.status, 'failed');
+  assert.equal(cancelled.output.code, 'JOB_INTERRUPTED');
+  assert.equal(cancelled.output.saved, true);
 });

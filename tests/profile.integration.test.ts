@@ -10,16 +10,16 @@ import { createSubstackClient } from '@alialf/substack-api';
 test('PostgreSQL: upsert, terminal failure, retry recovery, and retention', {
   skip: !process.env.PROFILE_TEST_DATABASE_URL,
   timeout: 30_000,
-}, async () => {
+}, async (t) => {
   const schema = `profile_test_${randomUUID().replaceAll('-', '')}`;
   const admin = new Pool({ connectionString: process.env.PROFILE_TEST_DATABASE_URL });
   await admin.query(`CREATE SCHEMA ${schema}`);
   const url = new URL(process.env.PROFILE_TEST_DATABASE_URL!);
   url.searchParams.set('options', `-c search_path=${schema}`);
   process.env.DATABASE_URL = url.toString();
-  const { database } = await import('../src/database.js');
+  const { database, boss: appBoss } = await import('../src/database.js');
   const { profileSchema } = await import('../src/features/profile/db.js');
-  const { profileQueueOptions } = await import('../src/features/profile/queue.js');
+  const { enqueueProfile, profileQueueOptions } = await import('../src/features/profile/queue.js');
   const { processProfile, handleProfileJob, saveProfile } = await import('../src/features/profile/worker.js');
   const boss = new PgBoss({ connectionString: url.toString(), schema });
   const queue = 'profile-test';
@@ -49,9 +49,9 @@ test('PostgreSQL: upsert, terminal failure, retry recovery, and retention', {
       }
       return results;
     });
-    async function settled(id: string) {
+    async function settled(id: string, queueName = queue) {
       for (let i = 0; i < 100; i++) {
-        const job = await boss.getJobById(queue, id);
+        const job = await boss.getJobById(queueName, id);
         if (job && ['completed', 'failed'].includes(job.state)) return job;
         await setTimeout(100);
       }
@@ -83,6 +83,78 @@ test('PostgreSQL: upsert, terminal failure, retry recovery, and retention', {
       assert.equal((failure.output as { willRetry: boolean }).willRetry, false);
     }
     assert.equal((await database.query('SELECT count(*) FROM profiles')).rows[0].count, '1');
+
+    await t.test('subscription cycles, job ID deduplication, partial enqueue retry, and manual refresh', async (t) => {
+      const discoveryQueue = 'profile-discovery-test';
+      // Exercise updating an existing queue, as production startup does.
+      await boss.createQueue(discoveryQueue);
+      await boss.updateQueue(discoveryQueue, { ...profileQueueOptions, retryDelay: 0 });
+      const childIds = new Map<number, string>();
+      let enqueueFailed = false;
+      t.mock.method(appBoss, 'send', async (_name: string, data: { username: string; profileId?: number }, options: object) => {
+        if (data.profileId === 20 && !enqueueFailed) {
+          enqueueFailed = true;
+          throw Object.assign(new Error('simulated queue connection failure'), { code: 'ECONNRESET' });
+        }
+        const id = await boss.send(discoveryQueue, data, options);
+        if (id && data.profileId) childIds.set(data.profileId, id);
+        return id;
+      });
+      const subscription = (id: number, handle: string) => ({ id, user_id: 123,
+        publication: { id, name: handle, author: { id, handle } } });
+      const profiles = {
+        example: { id: 123, handle: 'example', name: 'Example', subscriptions: [
+          subscription(10, 'first'), subscription(20, 'second'), subscription(10, 'first'), subscription(123, 'example'),
+        ] },
+        first: { id: 10, handle: 'first', name: 'First', subscriptions: [subscription(123, 'example'), subscription(20, 'second')] },
+        second: { id: 20, handle: 'second', name: 'Second', subscriptions: [subscription(123, 'example')] },
+      };
+      const requests: string[] = [];
+      const client = createSubstackClient({ validate: 'strict', retries: 0, minDelayMs: 0,
+        fetchImpl: async (input) => {
+          const handle = new URL(String(input)).pathname.split('/').at(-2)!;
+          requests.push(handle);
+          assert.ok(handle in profiles, `unexpected profile request: ${handle}`);
+          return Response.json(profiles[handle as keyof typeof profiles]);
+        } });
+      const process = (data: unknown, signal?: AbortSignal) => processProfile(data, signal, client);
+
+      const rootId = (await enqueueProfile({ username: 'example', profileId: 123 }))!;
+      assert.ok(rootId);
+      assert.equal(await enqueueProfile({ username: '@Example', profileId: 123 }), null, 'deduplicate queued discovery jobs');
+      const [active] = await boss.fetch(discoveryQueue, { includeMetadata: true });
+      assert.ok(active);
+      assert.equal(await enqueueProfile({ username: 'example', profileId: 123 }), null, 'deduplicate active discovery jobs');
+      const interrupted = await handleProfileJob(active, process);
+      assert.equal(interrupted.status, 'failed');
+      assert.equal(interrupted.output.stage, 'enqueue');
+      assert.equal(interrupted.output.saved, true);
+      assert.ok(childIds.has(10), 'first author was queued before interruption');
+      assert.equal(childIds.has(20), false, 'second author was not queued yet');
+      assert.equal(await enqueueProfile({ username: 'renamed-first', profileId: 10 }), null,
+        'author ID deduplicates even when the handle differs');
+      await boss.fail(discoveryQueue, rootId, interrupted.output);
+
+      await boss.work(discoveryQueue, { batchSize: 1, includeMetadata: true, perJobResults: true,
+        pollingIntervalSeconds: 0.5 }, async jobs => {
+        const results = [];
+        for (const job of jobs) results.push(await handleProfileJob(job, process));
+        return results;
+      });
+      const recovered = await settled(rootId, discoveryQueue);
+      assert.equal(recovered.state, 'completed');
+      assert.equal(recovered.retryCount, 1);
+      assert.equal((await settled(childIds.get(10)!, discoveryQueue)).state, 'completed');
+      assert.equal((await settled(childIds.get(20)!, discoveryQueue)).state, 'completed');
+      assert.equal(requests.filter(handle => handle === 'first').length, 1);
+      assert.equal(requests.filter(handle => handle === 'second').length, 1);
+      assert.equal((await database.query('SELECT count(*) FROM profiles')).rows[0].count, '3');
+
+      const refreshed = await settled((await enqueueProfile({ username: 'example' }))!, discoveryQueue);
+      assert.equal(refreshed.state, 'completed');
+      const jobs = await admin.query(`SELECT data FROM ${schema}.job WHERE name = $1`, [discoveryQueue]);
+      assert.equal(jobs.rows.length, 4, 'only two root jobs and two authors; no cycle or retry duplicates');
+    });
   } finally {
     await boss.stop();
     await database.end();

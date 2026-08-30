@@ -1,186 +1,92 @@
 # Substack profile worker
 
-TypeScript worker using PostgreSQL 16, pg-boss, and `@alialf/substack-api@0.2.2`.
-Each queued username is fetched anonymously, validated, and inserted/updated in
-`profiles`. The SDK's `profiles.getByHandle()` backs the API's
-`GET /profiles/{handle}` route; no separate API server is needed.
+A background worker that collects public Substack profiles and saves them to PostgreSQL. Give it a username, and it fetches the profile, stores its details and full response, and queues authors found in that profile's subscriptions.
 
-## Start
+Built with TypeScript, [Substack API](https://github.com/alialfredji/substack-api), and [pg-boss](https://github.com/timgit/pg-boss) for the job queue. No Substack login or API server is required.
 
-```sh
-rtk docker compose up --build -d
-rtk proxy docker compose logs -f app
-```
+## Get started
 
-Run commands from this project directory. Requires Docker Compose; use Node 24+
-for local development. `rtk` is the local command wrapper; omit it on machines
-where it isn't installed.
-
-Startup creates the `profiles` table, initializes pg-boss, creates/updates the
-`profile` queue, and starts one worker. Nothing is enqueued automatically.
-
-In another terminal, enqueue a profile:
+You need **Docker with Compose**. Run these commands from the project directory:
 
 ```sh
-rtk docker compose exec app npm run enqueue -- alialfredji
+docker compose up --build -d
+docker compose exec app npm run enqueue -- alialfredji
+docker compose logs -f app
 ```
 
-The command prints a job UUID. It also accepts `@alialfredji` or
-`https://substack.com/@alialfredji`. New jobs contain `{ "username": "alialfredji" }`;
-the worker also accepts pending legacy `{ "profileUrl": "..." }` items.
-Previously completed placeholder jobs do not replay; enqueue them again.
+Look for `profile.saved` in the logs. You can also enqueue an `@handle` or a full `https://substack.com/@handle` URL. Nothing is fetched until you enqueue a profile.
 
-On success, logs contain `profile.saved`, the job ID, username, and profile ID.
-The job becomes `completed` only after the database write succeeds.
+**Discovery continues automatically:** each fetched profile can queue more subscription authors. One starting profile can lead to many requests. Already-stored authors and duplicate discovery jobs are skipped; manually enqueueing a profile again refreshes it.
 
-## Inspect the saved profile and jobs
-
-Display the profile's mapped fields:
+To stop the worker:
 
 ```sh
-rtk docker compose exec postgres psql -U profile -d profiles -x -c "SELECT profile_id, username, full_name, subscriber_count, description, created_at, updated_at FROM profiles WHERE username = 'alialfredji';"
+docker compose stop app
 ```
 
-Display the full fetched response, including subscriptions and additional fields:
+## Work on the project
+
+Install **Node.js 24+ and npm**, then run the worker locally with automatic restart:
 
 ```sh
-rtk docker compose exec postgres psql -U profile -d profiles -c "SELECT jsonb_pretty(payload) FROM profiles WHERE username = 'alialfredji';"
+docker compose stop app
+docker compose up -d postgres
+npm ci
+npm run dev
 ```
 
-Inspect the latest jobs (replace the WHERE condition with `id = 'JOB_UUID'` to
-inspect one job):
+Stopping the Docker worker prevents it from taking jobs while you develop locally. No `.env` setup is required; see [.env.example](.env.example) if you need to override the database URL.
+
+In another terminal, build the enqueue CLI and send a job:
 
 ```sh
-rtk docker compose exec postgres psql -U profile -d profiles -x -c "SELECT id, state, data, retry_count, retry_limit, created_on, completed_on, output FROM pgboss.job WHERE name = 'profile' ORDER BY created_on DESC LIMIT 10;"
+npm run build
+npm run enqueue -- alialfredji
 ```
 
-Show only failures and jobs awaiting retry:
+## Where to contribute
 
-```sh
-rtk docker compose exec postgres psql -U profile -d profiles -x -c "SELECT id, state, retry_count, start_after, jsonb_pretty(output) AS error FROM pgboss.job WHERE name = 'profile' AND state IN ('failed', 'retry') ORDER BY created_on DESC LIMIT 10;"
-```
-
-After fixing a problem, run the enqueue command with that username again. This
-creates a new job ID and preserves the old failure until retention cleanup.
-Re-enqueuing an existing profile updates the same row by `profile_id` and preserves
-`created_at`; `updated_at` changes. Username conflicts with a different profile ID
-fail visibly instead of overwriting another profile.
-
-## Errors, retries, and retention
-
-No extra error table is needed for current job status. pg-boss stores structured
-failures in `pgboss.job.output`; the worker also emits JSON console events.
-Error output includes `jobId`, `username`, `attempt`, `stage`, `code`, `message`,
-`httpStatus`, `retryable`, `willRetry`, `action`, and `failedAt`. Schema failures
-also include `issues`. `retryable` means another attempt could help; `willRetry`
-means pg-boss has an automatic retry remaining. Consult `state` for current status.
-Transient fetch failures are returned as failed jobs so pg-boss can retry the whole
-profile job, including the fetch. Permanent failures are returned as terminal
-deadletters.
-
-| Failure | Behavior |
+| File | What to change here |
 | --- | --- |
-| Invalid input, HTTP 404, 401/403, invalid JSON/schema | Terminal failure; inspect `action` before re-enqueuing |
-| HTTP 408/425/429/5xx, network errors, request timeout | SDK retries up to 3 times (4 requests total), then pg-boss retries the job up to 2 more times with queue backoff; terminal after the queue retry limit |
-| Temporary database connection failures, deadlocks, serialization failures, query timeout | pg-boss retries up to 2 times, using backoff starting at 30 seconds, capped at 300 seconds |
-| Database constraint/schema/permission error | Terminal failure with database error code and suggested action |
-| Interrupted worker/job | Eligible for pg-boss retry; shutdown/crash recovery may use pg-boss's own error output |
+| `src/features/profile/worker.ts` | Fetching, validation, saving, author discovery, and error handling |
+| `src/features/profile/queue.ts` | Job inputs, enqueueing, and retry settings |
+| `src/features/profile/db.ts` | Stored profile fields and table definition |
+| `src/features/profile/enqueue.ts` | The enqueue command |
+| `src/database.ts` | Shared database and queue connections |
+| `src/main.ts` | Application startup |
+| `tests/` | Worker and database tests |
 
-SDK requests have a 15-second timeout, minimum 250 ms pacing, and retry waits
-capped at 60 seconds (including `Retry-After`, per SDK behavior). Jobs expire after
-300 seconds. Database connects time out after 10 seconds and queries after 15.
-Database retries fetch the profile again; the upsert makes repeated saves safe.
-
-Completed and failed **new jobs** are retained for 30 days after completion.
-Pending jobs retain pg-boss's default 14-day retention. Existing jobs keep their
-original per-job settings; startup updates defaults for newly enqueued jobs.
-`output` contains the latest outcome, not an append-only history: a successful
-retry replaces an earlier error. Add a separate attempt-history table if durable
-history across retries/cleanup becomes a requirement.
-
-Raw SDK error bodies, cookies, raw SQL errors, and response payloads are excluded
-from job error output. Public profile data is intentionally retained in
-`profiles.payload`. Database/queue infrastructure errors outside job processing
-remain console logs; PostgreSQL cannot record failures while it is unreachable.
-
-## Where to edit
-
-| File under `src/features/profile/` | Purpose |
-| --- | --- |
-| `db.ts` | Profile type and SQL table definition |
-| `queue.ts` | Queue name, job payload, queue setup, and enqueue function |
-| `worker.ts` | Fetches, validates, maps, upserts, and classifies job outcomes |
-| `index.ts` | Starts the whole profile feature |
-| `enqueue.ts` | Small CLI for sending a job |
-
-`src/main.ts` starts the application. `src/database.ts` owns the shared database
-and queue connections. There is no API server, ORM, or migration framework.
-`CREATE TABLE IF NOT EXISTS` only creates a missing table; later schema edits
-need SQL migrations (or recreation of a disposable development database).
-
-## Edit locally with automatic restart
-
-Requires Node >=24 and npm. Stop the Docker worker to avoid competing consumers:
+Keep changes focused, add or update tests for behavior changes, and run:
 
 ```sh
-rtk docker compose stop app
-rtk docker compose up -d postgres
-rtk npm ci
-rtk npm run dev
+npm run check
+npm test
+npm run build
 ```
 
-The local database URL is built in; `.env.example` shows the optional override.
-Use `rtk npm run build` before running `rtk npm start` or
-`rtk npm run enqueue -- alialfredji` locally.
-
-## Verification
+Database integration tests are optional and use an isolated schema. With Postgres running:
 
 ```sh
-rtk npm run check
-rtk npm test
-rtk npm run build
+PROFILE_TEST_DATABASE_URL=postgres://profile:profile@localhost:55432/profiles npm test
 ```
 
-Offline tests inject HTTP responses and verify input validation, mapping, retry
-ceilings, anonymous requests, cancellation, and error sanitization. The database
-test is skipped unless explicitly enabled; it creates/drops its own isolated
-schema and tests upserts, stored error output, retry recovery, and retention:
+Open a pull request explaining what changed, why, and how you tested it. Table definitions only create missing tables; changing an existing database schema requires a SQL migration.
+
+## Inspect data and shut down
+
+The local database is at `localhost:55432`, named `profiles`, with username/password `profile` / `profile`. These credentials are for development only.
 
 ```sh
-PROFILE_TEST_DATABASE_URL=postgres://profile:profile@localhost:55432/profiles rtk npm test
+docker compose exec postgres psql -U profile -d profiles
 ```
 
-Verified locally on 2026-08-30: type-check, build, Docker build, and all 12 tests
-passed with the database test enabled. Live queue job
-`88f7251b-39e8-4e0a-b5a3-6fea569a6f24` fetched `alialfredji` (profile ID `86433889`).
-Repeating it with a profile URL updated the same row. Missing-profile job
-`3c68cedc-0df1-41d0-8178-c726ede79c87` failed once with `HTTP_404` and an actionable
-JSON error. These jobs are available to inspect in the local database until
-retention cleanup; the Docker worker was left running.
+Inside `psql`:
 
-## Dependency warning
-
-At installation, `npm audit` reported three findings (one high, two moderate)
-through the SDK's `@fastify/swagger-ui` / `@fastify/static` dependencies, with no
-automatic fix available. This worker imports only the client and does not run
-the gateway or Swagger UI, but those packages remain installed transitively.
-Review upstream releases before exposing any SDK gateway/server functionality.
-
-## Database and stopping
-
-Postgres is available at `localhost:55432`, database `profiles`, user/password
-`profile`/`profile`. These credentials are for local development only. Both the
-`profiles` table and pg-boss's separate `pgboss` schema use the same database.
-
-```sh
-rtk docker compose exec postgres psql -U profile -d profiles
-rtk docker compose down
+```sql
+SELECT username, full_name, updated_at FROM profiles LIMIT 10;
+SELECT id, state, output FROM pgboss.job ORDER BY created_on DESC LIMIT 10;
 ```
 
-`down` retains data in a Docker volume. The `postgres:16` image is pulled on startup
-to receive the latest available 16.x patch. npm dependencies are locked in
-`package-lock.json`; new releases are not installed automatically.
+The `profiles.payload` column holds the full fetched response. Failed jobs include error details in `output`; after fixing the cause, enqueue the username again. Exit `psql` with `\q`.
 
-References: [Substack API](https://github.com/alialfredji/substack-api),
-[pg-boss](https://github.com/timgit/pg-boss),
-[official Postgres image](https://hub.docker.com/_/postgres).
+Stop all services with `docker compose down`. Database files stay in `./data` for the next run.

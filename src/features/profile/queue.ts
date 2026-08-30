@@ -5,6 +5,7 @@ export const profileQueue = 'profile';
 // One job represents one Substack profile.
 export interface ProfileJob {
   username: string;
+  profileId?: number;
 }
 
 // Older queue items used profileUrl. Validate both forms at the worker boundary.
@@ -49,5 +50,16 @@ export async function createProfileQueue() {
 }
 
 export function enqueueProfile(job: ProfileJob) {
-  return boss.send(profileQueue, { username: profileUsername(job) });
+  const username = profileUsername(job);
+  const { profileId } = job;
+  if (profileId !== undefined && (!Number.isSafeInteger(profileId) || profileId <= 0)) {
+    throw new Error('Profile ID must be a positive safe integer.');
+  }
+  if (profileId === undefined) return boss.send(profileQueue, { username });
+
+  // Encode the safe-integer profile ID in a UUID reserved for discovery jobs.
+  // pg-boss deduplicates by job ID while retained; manual jobs still get random IDs.
+  const hex = profileId.toString(16).padStart(14, '0');
+  const id = `00000000-0000-8000-80${hex.slice(0, 2)}-${hex.slice(2)}`;
+  return boss.send(profileQueue, { username, profileId }, { id });
 }
