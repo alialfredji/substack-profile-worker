@@ -151,18 +151,18 @@ export function App() {
 
         <section ref={resultsRef} id="profiles" className="results" aria-label="Profiles" aria-busy={loading} tabIndex={-1}>
           <div className="results-toolbar">
-            <div className="results-label"><h2>{filtered ? 'Matching profiles' : 'All profiles'}</h2><span className="count">{data ? number.format(data.total) : '…'}</span>
+            <div className="results-info">
+              <span className="showing">{data ? data.total > 0 ? <>Showing <strong>{first} to {last}</strong> of {number.format(data.total)}</> : 'No profiles to show' : loading ? 'Loading collection…' : 'Collection unavailable'}</span>
               {filtered && <button className="clear-button" onClick={clearRange}><X size={13} aria-hidden="true" /> Clear filters</button>}
             </div>
-            <div className="results-summary">
-              <span className="showing">{data ? data.total > 0 ? <>Showing <strong>{first} to {last}</strong> of {number.format(data.total)}</> : 'No profiles to show' : loading ? 'Loading collection…' : 'Collection unavailable'}</span>
+            <div className="results-actions">
               <select className="page-size" aria-label="Profiles per page" value={query.pageSize} onChange={event => setQuery({ ...query, page: 1, pageSize: Number(event.target.value) })}>
                 {PAGE_SIZES.map(size => <option key={size} value={size}>{size} per page</option>)}
               </select>
+              <Pagination label="Profile pagination top" page={query.page} data={data} loading={loading} onChange={changePage} />
             </div>
           </div>
           <p className="sr-only" role="status">{loading ? 'Loading profiles' : error ? 'Could not load profiles' : `${data?.total ?? 0} profiles. Page ${query.page}.`}</p>
-          <Pagination label="Profile pagination top" page={query.page} data={data} loading={loading} onChange={changePage} />
 
           {loading ? <div className="profile-grid" aria-hidden="true">{Array.from({ length: query.pageSize ?? 10 }, (_, i) => <div className="skeleton-card" key={i}><div className="skeleton-head"><div className="skeleton-avatar" /><div className="skeleton-name" /></div><div className="skeleton-line" /><div className="skeleton-line short" /><div className="skeleton-foot" /></div>)}</div>
             : error ? <div className="empty-state" role="alert"><Database size={28} /><h2>Connection interrupted</h2><p>{error}</p><button className="button primary" onClick={() => { setResult(undefined); setRetry(current => current + 1); }}>Try again</button></div>
