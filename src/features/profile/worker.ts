@@ -1,25 +1,17 @@
 import {
-  createSubstackClient,
   SubstackHttpError,
   SubstackParseError,
   SubstackTimeoutError,
   SubstackValidationError,
 } from '@alialf/substack-api';
 import type { JobResult } from 'pg-boss';
-import { boss, database } from '../../database.js';
-import { enqueueProfile, normalizeUsername, profileQueue, profileUsername, type ProfileJob } from './queue.js';
+import type { PoolClient } from 'pg';
+import { boss, database, transaction } from '../../database.js';
+import { substack } from '../../substack.js';
+import { completeWork, Deferred, lockWork, runTrackedJob, skippedResult, type WorkJob } from '../../work.js';
+import { enqueueDiscovery } from '../discovery/queue.js';
+import { enqueueProfile, normalizeUsername, profileInput, profileQueue, type ProfileJob } from './queue.js';
 import type { Profile } from './db.js';
-
-// The SDK retries individual HTTP requests; pg-boss retries transient job failures.
-const substack = createSubstackClient({
-  retries: 3,
-  timeoutMs: 15_000,
-  retryMaxDelayMs: 60_000,
-  concurrency: 1,
-  minDelayMs: 250,
-  validate: 'strict',
-  debug: false,
-});
 
 type ProfileClient = Pick<typeof substack, 'profiles'>;
 type Stage = 'input' | 'fetch' | 'save' | 'enqueue';
@@ -29,9 +21,18 @@ export async function processProfile(
   signal?: AbortSignal,
   client: ProfileClient = substack,
 ): Promise<Profile> {
-  const username = profileUsername(data);
-  const payload = await client.profiles.getByHandle(username, { signal, cookie: null });
+  const { username, profileId } = profileInput(data);
+  let payload;
+  try {
+    payload = username
+      ? await client.profiles.getByHandle(username, { signal, cookie: null })
+      : await client.profiles.getByUserId(profileId!, { signal, cookie: null });
+  } catch (error) {
+    if (!username || profileId === undefined || !(error instanceof SubstackHttpError) || error.status !== 404) throw error;
+    payload = await client.profiles.getByUserId(profileId, { signal, cookie: null });
+  }
   if (!Number.isSafeInteger(payload.id) || payload.id <= 0
+    || (profileId !== undefined && payload.id !== profileId)
     || !payload.handle || typeof payload.name !== 'string'
     || (payload.subscriberCountNumber != null
       && (!Number.isSafeInteger(payload.subscriberCountNumber) || payload.subscriberCountNumber < 0))) {
@@ -47,8 +48,8 @@ export async function processProfile(
   };
 }
 
-export async function saveProfile(profile: Profile): Promise<void> {
-  await database.query({
+export async function saveProfile(profile: Profile, client: Pick<PoolClient, 'query'> = database): Promise<void> {
+  await client.query({
     text: `INSERT INTO profiles (profile_id, username, full_name, subscriber_count, description, payload)
       VALUES ($1, $2, $3, $4, $5, $6)
       ON CONFLICT (profile_id) DO UPDATE SET
@@ -63,31 +64,40 @@ export async function saveProfile(profile: Profile): Promise<void> {
   });
 }
 
-export async function enqueueSubscriptionAuthors(profile: Profile, signal?: AbortSignal): Promise<void> {
+export function subscriptionAuthors(profile: Profile): ProfileJob[] {
   const subscriptions = profile.payload.subscriptions;
-  if (!Array.isArray(subscriptions) || subscriptions.length === 0) return;
+  if (!Array.isArray(subscriptions) || subscriptions.length === 0) return [];
 
   const authors = new Map<number, ProfileJob>();
   for (const subscription of subscriptions) {
     const author = subscription.publication.author;
-    if (!author || typeof author !== 'object' || !('id' in author) || !('handle' in author)) continue;
-    const { id, handle } = author;
+    if (!author || typeof author !== 'object' || !('id' in author)) continue;
+    const { id } = author;
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || id === profile.profileId) continue;
     // The SDK preserves this nested author but does not validate its shape.
-    let username: string;
-    try { username = normalizeUsername(handle); } catch { continue; }
-    authors.set(id, { username, profileId: id });
+    let username: string | undefined;
+    try { username = normalizeUsername('handle' in author ? author.handle : undefined); } catch { /* Resolve by ID. */ }
+    authors.set(id, { ...(username ? { username } : {}), profileId: id });
   }
-  if (authors.size === 0) return;
+  return [...authors.values()].sort((a, b) => a.profileId! - b.profileId!);
+}
 
-  signal?.throwIfAborted();
-  const saved = await database.query<{ profile_id: string }>(
-    'SELECT profile_id FROM profiles WHERE profile_id = ANY($1::bigint[])', [[...authors.keys()]]);
-  for (const row of saved.rows) authors.delete(Number(row.profile_id));
-  for (const author of authors.values()) {
+export async function enqueueSubscriptionAuthors(profile: Profile, signal?: AbortSignal, client?: PoolClient): Promise<void> {
+  for (const author of subscriptionAuthors(profile)) {
     signal?.throwIfAborted();
-    await enqueueProfile(author);
+    await enqueueProfile(author, client);
   }
+}
+
+export async function commitProfile(profile: Profile, job: WorkJob) {
+  return transaction(async client => {
+    if (!await lockWork(client, job)) return false;
+    await saveProfile(profile, client);
+    await enqueueDiscovery(client, profile.profileId);
+    await enqueueSubscriptionAuthors(profile, job.signal, client);
+    await completeWork(client, job, { profileId: profile.profileId, saved: true });
+    return true;
+  }, job.signal);
 }
 
 export function profileFailure(error: unknown, stage: Stage) {
@@ -99,7 +109,7 @@ export function profileFailure(error: unknown, stage: Stage) {
 
   if (stage === 'input') {
     code = 'INVALID_USERNAME';
-    message = 'Queue item does not contain a valid Substack handle or profile URL.';
+    message = 'Queue item does not contain a valid Substack handle, profile URL, or numeric ID.';
     action = 'Correct username and enqueue a new job.';
   } else if (error instanceof SubstackHttpError) {
     httpStatus = error.status;
@@ -119,12 +129,12 @@ export function profileFailure(error: unknown, stage: Stage) {
     message = 'Profile processing was interrupted by shutdown or job expiration.';
     retryable = true;
     action = 'Check worker availability and job timeout; the queue retries while attempts remain.';
-  } else if (stage === 'save' || stage === 'enqueue') {
+  } else if (stage === 'save' || stage === 'enqueue'
+    || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) {
     const dbCode = error && typeof error === 'object' && 'code' in error
       && typeof error.code === 'string' ? error.code : '';
     code = dbCode ? `DB_${dbCode}` : 'DATABASE_ERROR';
-    message = stage === 'enqueue' ? 'Could not enqueue subscription authors in PostgreSQL.'
-      : 'Could not save the profile to PostgreSQL.';
+    message = 'Could not commit the profile/Discovery handoff in PostgreSQL.';
     retryable = /^08/.test(dbCode)
       || ['40001', '40P01', '53300', '57014', '57P01', '57P02', '57P03', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE'].includes(dbCode)
       || (error instanceof Error && /timeout|connection terminated/i.test(error.message));
@@ -149,33 +159,31 @@ export function profileFailure(error: unknown, stage: Stage) {
 }
 
 export async function handleProfileJob(
-  job: { id: string; data: unknown; retryCount: number; retryLimit: number; signal?: AbortSignal },
+  job: WorkJob,
   process = processProfile,
-  save = saveProfile,
-  enqueue = enqueueSubscriptionAuthors,
+  commit = commitProfile,
 ): Promise<JobResult> {
   let stage: Stage = 'input';
   let username: string | null = null;
   try {
-    username = profileUsername(job.data);
+    const input = profileInput(job.data);
+    username = input.username ?? null;
     stage = 'fetch';
-    const profile = await process({ username }, job.signal);
+    const profile = await process(input, job.signal);
     job.signal?.throwIfAborted();
     stage = 'save';
-    await save(profile);
-    stage = 'enqueue';
-    job.signal?.throwIfAborted();
-    await enqueue(profile, job.signal);
+    if (!await commit(profile, job)) return skippedResult(job);
     const output = { jobId: job.id, username: profile.username, profileId: profile.profileId, saved: true };
     console.log(JSON.stringify({ event: 'profile.saved', ...output }));
     return { id: job.id, status: 'completed', output };
   } catch (error) {
+    if (error instanceof Deferred) throw error;
     const failure = profileFailure(error, stage);
     const automaticRetry = failure.retryable;
     const output = {
       jobId: job.id, username, attempt: job.retryCount + 1,
       ...failure,
-      saved: stage === 'enqueue',
+      saved: false,
       willRetry: automaticRetry && job.retryCount < job.retryLimit,
       failedAt: new Date().toISOString(),
     };
@@ -185,12 +193,25 @@ export async function handleProfileJob(
   }
 }
 
+function profileQueueSetting(name: string): number {
+  const value = Number(process.env[name] ?? '1');
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${name} must be a positive integer.`);
+  }
+  return value;
+}
+
 export async function startProfileWorker() {
   await boss.work(profileQueue,
-    { batchSize: 1, includeMetadata: true, perJobResults: true },
+    {
+      batchSize: profileQueueSetting('PROFILE_QUEUE_BATCH_SIZE'),
+      localConcurrency: profileQueueSetting('PROFILE_QUEUE_LOCAL_CONCURRENCY'),
+      includeMetadata: true,
+      perJobResults: true,
+    },
     async (jobs) => {
       const results: JobResult[] = [];
-      for (const job of jobs) results.push(await handleProfileJob(job));
+      for (const job of jobs) results.push(await runTrackedJob(profileQueue, job, handleProfileJob));
       return results;
     });
 }

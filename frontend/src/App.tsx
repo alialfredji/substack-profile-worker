@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { ArrowDown, ArrowSquareOut, ArrowUp, ArrowLeft, ArrowRight, Database, SlidersHorizontal, StackSimple, Users, X } from '@phosphor-icons/react';
 import type { ProfileCard, ProfileQuery, ProfilesResponse } from '../../api/contracts';
 import { PAGE_SIZES } from '../../api/contracts';
+import { QueueHealth } from './QueueHealth';
 
 const number = new Intl.NumberFormat('en-US');
 
@@ -48,6 +49,24 @@ function Pagination({ label, page, data, loading, onChange }: {
 }
 
 export function App() {
+  const [health, setHealth] = useState(() => ['#queue-health', '#queue-health-content'].includes(window.location.hash));
+  useEffect(() => {
+    const navigate = () => setHealth(['#queue-health', '#queue-health-content'].includes(window.location.hash));
+    window.addEventListener('hashchange', navigate);
+    return () => window.removeEventListener('hashchange', navigate);
+  }, []);
+  useEffect(() => { document.title = `${health ? 'Queue health' : 'Profiles'} / Substack Directory`; }, [health]);
+  return <>
+    <a className="skip-link" href={health ? '#queue-health-content' : '#profiles'}>Skip to {health ? 'queue health' : 'profiles'}</a>
+    <header className="site-header"><div className="header-inner">
+      <div className="brand"><StackSimple size={25} weight="fill" aria-hidden="true" /><span>Directory</span><span className="slash">/</span><span className="brand-context">Substack</span></div>
+      <nav className="app-nav" aria-label="Main navigation"><a href="#profiles" aria-current={!health ? 'page' : undefined}>Profiles</a><a href="#queue-health" aria-current={health ? 'page' : undefined}>Queue health</a></nav>
+    </div></header>
+    {health ? <QueueHealth /> : <Profiles />}
+  </>;
+}
+
+function Profiles() {
   const resultsRef = useRef<HTMLElement>(null);
   const [query, setQuery] = useState<ProfileQuery>({ page: 1, pageSize: 10, order: 'desc' });
   const [minimum, setMinimum] = useState('');
@@ -116,13 +135,6 @@ export function App() {
 
   return (
     <>
-      <a className="skip-link" href="#profiles">Skip to profiles</a>
-      <header className="site-header">
-        <div className="header-inner">
-          <div className="brand"><StackSimple size={25} weight="fill" aria-hidden="true" /><span>Directory</span><span className="slash">/</span><span className="brand-context">Substack</span></div>
-        </div>
-      </header>
-
       <main>
         <section className="page-heading" aria-labelledby="page-title">
           <div><h1 id="page-title">Profiles<span className="title-dot">.</span></h1>

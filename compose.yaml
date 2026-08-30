@@ -23,6 +23,8 @@ services:
     environment:
       DATABASE_URL: postgres://substack:substack@postgres:5432/substack
       SUBSTACK_MIN_DELAY_MS: "0"
+      PROFILE_QUEUE_BATCH_SIZE: "${PROFILE_QUEUE_BATCH_SIZE-1}"
+      PROFILE_QUEUE_LOCAL_CONCURRENCY: "${PROFILE_QUEUE_LOCAL_CONCURRENCY-1}"
     depends_on:
       postgres:
         condition: service_healthy

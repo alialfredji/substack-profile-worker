@@ -1,5 +1,6 @@
 import { boss, database } from '../../database.js';
-import { createProfileQueue, enqueueProfile, normalizeUsername } from './queue.js';
+import { enqueueProfile, normalizeUsername } from './queue.js';
+import { initializeFeatures } from './index.js';
 
 const input = process.argv[2];
 if (!input) {
@@ -9,7 +10,7 @@ if (!input) {
   try {
     const username = normalizeUsername(input);
     await boss.start();
-    await createProfileQueue();
+    await initializeFeatures();
     console.log('Queued profile job:', await enqueueProfile({ username }), `(@${username})`);
   } catch (error) {
     console.error('Could not enqueue profile:', error instanceof Error ? error.message : 'Unknown error');

@@ -1,0 +1,106 @@
+---
+title: Queue health and crawl progress
+description: A small read-only live monitor, grounded in pg-boss 12.28.1 and the existing worker.
+---
+
+# Queue health and crawl progress
+
+This is the approved historical proposal. Implemented behavior and subsequent
+decisions are documented in `docs/QUEUE_HEALTH.md` and `docs/QUEUE_HEALTH_DECISIONS.md`.
+
+**Proposed; not implemented.** Build one Queue Health page in the existing Fastify/React application. It should answer: Are we saving profiles? Is runnable work waiting? Are failures accumulating? Is a cooldown or pause explaining the wait? How old is the data?
+
+Use the official pg-boss dashboard as an optional inspection companion, without embedding or forking it. No Git submodule, additional application framework, WebSockets, Redis, Grafana stack, or job-management UI is needed for the first version.
+
+Research and source links are in `docs/QUEUE_HEALTH_RESEARCH.md`. Version checks were performed on 2026-08-30. Local queue state was not queried. Existing API, frontend, discovery, and documentation files are being changed in the working tree; implementation must reconcile with those changes first.
+
+## Why a small custom view is justified
+
+The official dashboard provides useful inspection, warnings, and queue-depth history. The 1.6.6 source inspection did not establish automatic polling; confirm with a disposable browser smoke test before relying on it as a live display. More importantly, generic queue completion cannot represent this crawler's progress: deferring a job for cooldown completes the old queue job while durable work remains pending.
+
+The custom page supplies the missing live updates and crawl meaning. Existing `api/main.ts` already creates a separate read-only database pool without starting the worker. Reuse that boundary; keep queue-health queries in `api/queue-health.ts` and the screen in `frontend/src/QueueHealth.tsx`. These are proposed new files, not a new deployable sub-app.
+
+<Diagram id="monitor-boundaries" title="Keep observation separate from execution" data={{"html":"<div class='diagram-panel' style='padding:20px;display:grid;grid-template-columns:1fr 1fr;gap:20px'><section class='diagram-box' style='padding:16px'><h3>Execution process</h3><p>Profile + Discovery workers</p><p>Own job transitions, durable handoffs, cooldowns, and pg-boss monitoring.</p></section><section class='diagram-box' style='padding:16px'><h3>Observation process</h3><p>Queue Health page → Fastify</p><p>SELECT-only queries. No worker imports, migrations, retries, or queue startup.</p></section><section class='diagram-box' style='grid-column:1 / -1;padding:16px'><h3>Existing PostgreSQL</h3><p>pg-boss queue cache + bounded job/history reads</p><p>profiles + crawl_work + crawl_control</p><p class='diagram-muted'>Workers write. The monitor reads. An optional official dashboard uses a separate restricted connection.</p></section></div>","frame":"hide"}} />
+
+## First screen
+
+Use a compact page with a status line, a few progress numbers, two queue rows, and recent failures. Keep numbers stable while refreshing; avoid flashing loading skeletons on every request. A browser poll must never count as a worker heartbeat.
+
+| Display | Source and meaning |
+| --- | --- |
+| New profiles in the last five minutes; average per minute | `profiles.created_at` inside a database-clock window, divided by five. This measures new stored profiles, not jobs or save attempts. Show the explicit window. |
+| Last profile save | Maximum `profiles.updated_at`; return null when none exist. Successful re-saves count as activity even when no new profile was inserted. |
+| Profiles stored | Total profile rows, refreshed less frequently, initially every 60 seconds. Show its own collection time. |
+| Profile and Discovery: ready / deferred / active / failed retained | Cached counts from the configured pg-boss schema's queue rows, with `monitor_on` timestamps. Retained failed jobs are an inventory, not a recent error rate. |
+| Recent durable failures | Bounded `crawl_work.state = 'failed'` rows ordered by `updated_at`; expose queue, safe code/stage, attempts, and time. Keep raw payloads and full error messages out of the overview. |
+| Shared cooldown / Discovery pause | `crawl_control.blocked_until` and `discovery_paused`; cooldown applies to both queues while Discovery pause only applies to Discovery. |
+| Recent depth trend | Bounded `queue_stats` history after collection is enabled; label empty history honestly. History is depth, not throughput. |
+
+Do not display a completion percentage, reliable crawl ETA, total 429 count, or “new profiles discovered” based on the current candidate count. Do not calculate completions by subtracting two queue-depth samples. Replays and mutable work rows make `crawl_work` an unsuitable lifetime event counter.
+
+## Freshness and load
+
+Propose browser polling every **five seconds** while visible, with one request in flight. Refresh immediately on return to the tab; pause in the background. Keep the last successful values on failure, display a stale/error banner, and back off to 30 seconds. Repeated requests must not overlap.
+
+The backend shares an in-process snapshot cache across tabs. Cache the light response for five seconds; cache heavier totals/history for 60 seconds. Return server `observedAt`, each queue's actual `capturedAt`, and individual collection timestamps for slower metrics. Use database time for rolling windows and cooldown comparisons. Serialize an inactive `-infinity` cooldown as null. Return missing queues/tables or schema incompatibility as unavailable, never fabricated zeros.
+
+Start by testing **10-second monitoring with 5-second supervision**, seven-day queue-stat retention, and seven-day warning retention. These are proposed settings, subject to database-cost validation. The target is ordinary queue-count freshness within about 20 seconds under normal load, not a hard real-time guarantee. If too expensive, keep 30–60-second collection and label its age honestly. A faster browser timer cannot fix a slower collector.
+
+<AnnotatedCode id="collector-settings" title="Proposed worker-side collection settings" filename="src/database.ts" language="typescript" code={"export const boss = new PgBoss({\n  connectionString,\n  schema: process.env.QUEUE_SCHEMA ?? 'pgboss',\n  superviseIntervalSeconds: 5,\n  monitorIntervalSeconds: 10,\n  persistQueueStats: true,\n  queueStatRetentionDays: 7,\n  persistWarnings: true,\n  warningRetentionDays: 7,\n});"} annotations={[{"lines":"4-5","label":"Two collection clocks","note":"Pinned 12.28.1 defaults both values to 60 seconds. Monitoring is driven by supervision. Benchmark the pair; do not promise freshness from monitorIntervalSeconds alone."},{"lines":"6-9","label":"Bounded history","note":"Collection belongs in the worker, not in HTTP request handlers. queueStatRetentionDays is singular Stat. Warning retention needs an explicit limit."}]} />
+
+Use bounded SELECT queries with a small pool and server-side statement timeouts. Do not use `getQueueStats({ force: true })` from this read-only service: it can update the cache. Never call `boss.start()` just to inspect the queue. Parameterize values and validate/quote the configured schema identifier. Check the actual schema and required columns once at startup without installing or migrating anything.
+
+Benchmark recent-profile and failure queries against realistic retained data. Avoid rescanning all jobs on every browser poll. Prefer existing queue cache/history over implementing a second sampler. If recent-window queries need indexes, add an explicit application migration for the proven query paths, likely `profiles(created_at)`, `profiles(updated_at)`, and a partial failure-time index on `crawl_work`; do not change tables implicitly. No new application telemetry table is planned for V1.
+
+## Status rules
+
+Expose separate facts for data freshness, each queue, crawl progress, and controls. One green badge should not conceal a paused Discovery queue or old data.
+
+| Condition | Wording and behavior |
+| --- | --- |
+| Query error, unavailable schema, or queue sample older than 30 seconds at the proposed cadence | **Data unavailable / stale**. Preserve the last successful snapshot with its age. Do not infer worker health from it. Tune the threshold if collection is slowed. |
+| Database-clock cooldown is in the future | **Cooling down until …**. Show remaining time. Continue exposing failures and queue depth. |
+| Discovery is paused | **Discovery paused**. Profile progress may continue. |
+| No ready or active jobs | **Idle**; if there is deferred work, say **Waiting for scheduled work** instead. |
+| Recent saves and fresh queue data | **Progress observed**, with actual last-save time. This is evidence of work, not a full process-health guarantee. |
+| Ready backlog persists with zero active work and no cooldown/pause for two minutes | **Possibly stalled**. Measure the condition across fresh observations; do not classify from one sample. Explain that the worker may be stopped or unable to fetch. |
+| Active work is unusually old | Show age and **Investigate long-running work**. Compare against configured job expiration plus supervision delay; batch occupancy and serialization can make active age misleading. |
+
+V1 does not definitively distinguish a dead process from a live but wedged process. Add a durable worker heartbeat only if that distinction becomes necessary. Do not use `crawl_work.updated_at` as a heartbeat; reconciliation also changes it. Old retained failures should be visible without making every future healthy run look broken.
+
+## API and file boundaries
+
+Add one read-only `GET /api/queue-health` route, returning progress, per-queue counts/timestamps, controls, bounded recent failures, and bounded depth history. The route accepts no SQL, arbitrary schema, job payload, or write action. No credentials reach the browser. Use `Cache-Control: no-store`; the server-side sampling cache has explicit timestamps.
+
+| File | Planned change |
+| --- | --- |
+| `api/queue-health.ts` (new) | Read-only queries, response assembly, bounded caching, and metric semantics. |
+| `api/contracts.ts` | Typed response with nullable timestamps and availability/freshness fields. |
+| `api/app.ts` | Inject the query function and register the route; retain the existing testable app factory. |
+| `api/main.ts` | Supply the read-only pool and configured queue schema; keep worker startup absent. |
+| `frontend/src/QueueHealth.tsx` (new) and current app entry | Compact screen, polling lifecycle, stale display, queue rows, and safe failure summaries. Fit into the frontend that exists when implementation starts. |
+| `src/database.ts` | Explicit collection/history settings after benchmark approval. No queue retry or crawl changes. |
+| `tests/queue-health.test.ts` and `tests/queue-health.integration.test.ts` (new) | Metric semantics, route behavior, real schema queries, and permission boundary. |
+| `migrations/` if needed | Only measured application query indexes or permissions setup; separate owner-run migration from monitor runtime. |
+| `README.md`, current operational docs, `.env.example`, scripts/Compose if needed | Document running the page, cadence/retention, credentials, verification, and optional dashboard. Reuse current launch wiring. |
+
+## Security and the optional official dashboard
+
+Keep the first monitor local/private. Use a dedicated SELECT-only database role; `default_transaction_read_only` is defense in depth, not the permission boundary. Bind local ports to loopback. If later exposed beyond the machine, add authenticated private access before rollout.
+
+Evaluate a pinned `@pg-boss/dashboard@1.6.6` as an optional separate process or Compose profile, with a nonconflicting port and the same database/schema selection. Map application `QUEUE_SCHEMA` to the dashboard's `PGBOSS_SCHEMA`. Test required read grants on a disposable database; do not expose raw job payloads to untrusted viewers. Its read-only UI mode is not established, so generic write buttons may still appear and fail under restricted credentials.
+
+Do not enable generic dashboard retry, delete, purge, queue creation, or cancellation. `src/work.ts` owns `replayWork()` and the durable job identity. Bypassing it can leave queue state inconsistent with the application. Any future management controls need a separate design around those invariants.
+
+## Implementation sequence and acceptance
+
+1. **Reconcile the working tree and inspect a disposable schema.** Confirm resolved versions, actual pg-boss schema version, table/column names, launch scripts, and the current frontend. Try the official dashboard against disposable data to verify read views and automatic-refresh behavior. No upgrade or production mutation is implied.
+2. **Prove the queries before UI work.** Seed ready, deferred, active, completed, and failed jobs plus application work/cooldown data. Compare results with direct SQL. A deferral must not increment new profiles; a successful upsert updates last-save activity without incrementing stored-profile growth. Pause is queue-specific; shared cooldown is not. Use `EXPLAIN (ANALYZE, BUFFERS)` on representative fixture sizes. Target under 200 ms for cached/summary reads and keep each statement below its timeout; document actual results instead of assuming them.
+3. **Add the route and small page.** Test initial load, repeat polling, background-tab suspension, multiple tabs sharing samples, query timeouts, stale values, missing schema, and no secret/raw-payload exposure. Verify the SELECT-only role cannot mutate jobs or application data.
+4. **Enable and measure collection.** Test the proposed monitor/supervision pair, stat and warning persistence/retention, and data-age labels. Measure worker throughput and database overhead with and without observation. Adjust cadence if necessary; changes to collection require a worker restart.
+5. **Exercise the real user journey.** Open Queue Health, enqueue fixture work in an isolated test database, and watch counts and saved-profile progress change without reloading. Trigger a long 429 cooldown, pause Discovery, exhaust retries, stop the worker, and disconnect the API/database. Verify each explanation remains truthful and no monitor process claims jobs. Do not generate upstream traffic just to test the screen.
+6. **Validate and document.** Run `rtk npm run check`, `rtk npm test`, and `rtk npm run build`; also run the API/frontend checks and build scripts present after reconciling ongoing work. Run PostgreSQL integration tests with `PROFILE_TEST_DATABASE_URL`. Document metrics, retention, security, and skipped verification. Update existing docs under the documentation-sync skill when implementing.
+
+Ship the read-only page first. Defer alerts, p95 processing latency, exact historical attempt/success rates, lifetime counters, worker heartbeats, fleet views, and mutation controls. Exact attempt history would require additional durable instrumentation; depth snapshots cannot reconstruct it.
+
+<QuestionForm id="scope-choice" title="Open Questions" questions={[{"id":"first-deliverable","title":"Which first deliverable should we implement?","subtitle":"The live page best fits the request; a dashboard-only trial is a smaller experiment if manual inspection is sufficient.","mode":"single","options":[{"id":"live-page","label":"Small live Queue Health page","detail":"Reuse Fastify/React, show crawler progress and cooldowns, and keep the official dashboard optional.","recommended":true},{"id":"dashboard-trial","label":"Official dashboard trial only","detail":"Validate the built-in inspection experience first; postpone crawl-specific metrics and custom UI."}]}]} />

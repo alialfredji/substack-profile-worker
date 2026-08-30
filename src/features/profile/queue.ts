@@ -1,11 +1,25 @@
-import { boss } from '../../database.js';
+import { randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import { boss, transaction } from '../../database.js';
+import { reserveWork } from '../../work.js';
 
 export const profileQueue = 'profile';
 
 // One job represents one Substack profile.
 export interface ProfileJob {
-  username: string;
+  username?: string;
   profileId?: number;
+}
+
+export function profileInput(data: unknown): ProfileJob {
+  if (!data || typeof data !== 'object') throw new Error('Invalid profile job.');
+  const profileId = 'profileId' in data ? data.profileId : undefined;
+  if (profileId !== undefined && (typeof profileId !== 'number' || !Number.isSafeInteger(profileId) || profileId <= 0)) {
+    throw new Error('Profile ID must be a positive safe integer.');
+  }
+  const hasUsername = 'username' in data || 'profileUrl' in data;
+  if (!hasUsername && profileId === undefined) throw new Error('Job requires a handle or numeric ID.');
+  return { ...(hasUsername ? { username: profileUsername(data) } : {}), ...(profileId === undefined ? {} : { profileId }) };
 }
 
 // Older queue items used profileUrl. Validate both forms at the worker boundary.
@@ -49,17 +63,14 @@ export async function createProfileQueue() {
   await boss.updateQueue(profileQueue, profileQueueOptions);
 }
 
-export function enqueueProfile(job: ProfileJob) {
-  const username = profileUsername(job);
-  const { profileId } = job;
-  if (profileId !== undefined && (!Number.isSafeInteger(profileId) || profileId <= 0)) {
-    throw new Error('Profile ID must be a positive safe integer.');
-  }
-  if (profileId === undefined) return boss.send(profileQueue, { username });
-
-  // Encode the safe-integer profile ID in a UUID reserved for discovery jobs.
-  // pg-boss deduplicates by job ID while retained; manual jobs still get random IDs.
-  const hex = profileId.toString(16).padStart(14, '0');
-  const id = `00000000-0000-8000-80${hex.slice(0, 2)}-${hex.slice(2)}`;
-  return boss.send(profileQueue, { username, profileId }, { id });
+export function enqueueProfile(job: ProfileJob, client?: PoolClient): Promise<string | null> {
+  const input = profileInput(job);
+  const enqueue = async (tx: PoolClient) => {
+    if (input.profileId !== undefined) {
+      const saved = await tx.query('SELECT 1 FROM profiles WHERE profile_id = $1', [input.profileId]);
+      if (saved.rowCount) return null;
+    }
+    return reserveWork(tx, profileQueue, input.profileId === undefined ? `manual:${randomUUID()}` : String(input.profileId), input);
+  };
+  return client ? enqueue(client) : transaction(enqueue);
 }
