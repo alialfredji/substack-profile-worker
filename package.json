@@ -1,0 +1,28 @@
+{
+  "name": "substack-profile-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/main.ts",
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "start": "node --env-file-if-exists=.env dist/main.js",
+    "enqueue": "node --env-file-if-exists=.env dist/features/profile/enqueue.js"
+  },
+  "dependencies": {
+    "@alialf/substack-api": "0.2.2",
+    "pg": "^8.23.0",
+    "pg-boss": "^12.28.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.13",
+    "typescript": "^7.0.2"
+  }
+}
