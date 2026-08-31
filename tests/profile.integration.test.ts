@@ -120,7 +120,8 @@ test('PostgreSQL: Discovery handoffs, retries, retention, cooldowns, and replay'
       assert.ok(requests.includes('/profile/3'));
       const before = (await database.query("SELECT created_at FROM profiles WHERE profile_id = 1")).rows[0].created_at;
       profiles.root.name = 'Updated';
-      await enqueueProfile({ username: 'root' });
+      assert.equal(await enqueueProfile({ username: 'root' }), null);
+      await enqueueProfile({ username: 'root', refresh: true });
       const refresh = await fetch('profile');
       await acknowledge('profile', refresh, await profileRun(refresh));
       const updated = (await database.query("SELECT * FROM profiles WHERE profile_id = 1")).rows[0];

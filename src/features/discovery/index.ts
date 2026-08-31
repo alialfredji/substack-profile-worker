@@ -6,6 +6,7 @@ import { startDiscoveryWorker } from './worker.js';
 
 export async function initializeDiscovery() {
   await database.query(await readFile(new URL('../../../migrations/001-discovery.sql', import.meta.url), 'utf8'));
+  await database.query(await readFile(new URL('../../../migrations/003-profile-deduplication.sql', import.meta.url), 'utf8'));
   await createDiscoveryQueue();
   const released = await releaseLegacyCooldown();
   if (released) console.log(JSON.stringify({ event: 'work.legacy_cooldown_released', count: released }));

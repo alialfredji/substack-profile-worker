@@ -34,6 +34,13 @@ legacy work,” so queue completions must not be used as profiles-saved throughp
 Likewise, candidate counts are not unique new profiles. There is no completion
 percentage or ETA for the open-ended recursive crawl.
 
+Profile deduplication also produces skipped completions and canceled deliveries;
+neither counts as a new profile. `crawl_work.state='superseded'` retains duplicate
+history without representing a successful fetch or a failure. Offline repair
+does not refresh pg-boss's cached totals; they remain stale until the new worker's
+collector resumes. Use `npm run repair:profiles -- verify` for direct post-repair
+checks. Repair does not change saved profiles or their timestamps.
+
 ## Freshness and status
 
 The browser requests `GET /api/queue-health` every five seconds **after the prior

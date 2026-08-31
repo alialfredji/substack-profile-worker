@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { boss, transaction } from '../../database.js';
+import { boss, queueDb, transaction } from '../../database.js';
 import { reserveWork } from '../../work.js';
+import { lockProfileIdentity, profileWorkKey, savedProfile } from './work.js';
 
 export const profileQueue = 'profile';
 
@@ -9,6 +10,7 @@ export const profileQueue = 'profile';
 export interface ProfileJob {
   username?: string;
   profileId?: number;
+  refresh?: boolean;
 }
 
 export function profileInput(data: unknown): ProfileJob {
@@ -19,7 +21,10 @@ export function profileInput(data: unknown): ProfileJob {
   }
   const hasUsername = 'username' in data || 'profileUrl' in data;
   if (!hasUsername && profileId === undefined) throw new Error('Job requires a handle or numeric ID.');
-  return { ...(hasUsername ? { username: profileUsername(data) } : {}), ...(profileId === undefined ? {} : { profileId }) };
+  const refresh = 'refresh' in data ? data.refresh : undefined;
+  if (refresh !== undefined && typeof refresh !== 'boolean') throw new Error('Refresh must be a boolean.');
+  return { ...(hasUsername ? { username: profileUsername(data) } : {}), ...(profileId === undefined ? {} : { profileId }),
+    ...(refresh ? { refresh: true } : {}) };
 }
 
 // Older queue items used profileUrl. Validate both forms at the worker boundary.
@@ -66,11 +71,26 @@ export async function createProfileQueue() {
 export function enqueueProfile(job: ProfileJob, client?: PoolClient): Promise<string | null> {
   const input = profileInput(job);
   const enqueue = async (tx: PoolClient) => {
-    if (input.profileId !== undefined) {
-      const saved = await tx.query('SELECT 1 FROM profiles WHERE profile_id = $1', [input.profileId]);
-      if (saved.rowCount) return null;
+    const saved = await savedProfile(tx, input);
+    if (saved !== undefined) {
+      if (!input.refresh) return null;
+      input.profileId = saved;
     }
-    return reserveWork(tx, profileQueue, input.profileId === undefined ? `manual:${randomUUID()}` : String(input.profileId), input);
+    const key = profileWorkKey(input);
+    if (input.refresh) {
+      await lockProfileIdentity(tx, key);
+      const id = await reserveWork(tx, profileQueue, key, input);
+      if (id) return id;
+      const { rows: [work] } = await tx.query("SELECT * FROM crawl_work WHERE queue = 'profile' AND key = $1 FOR UPDATE", [key]);
+      if (work.state === 'pending') return null;
+      if (work.state === 'superseded') throw new Error('Use the canonical profile ID/handle to refresh superseded work.');
+      const jobId = randomUUID();
+      await boss.send(profileQueue, { ...input, workKey: key }, { id: jobId, db: queueDb(tx) });
+      await tx.query(`UPDATE crawl_work SET data = $2, job_id = $3, state = 'pending', output = NULL,
+        updated_at = NOW() WHERE queue = 'profile' AND key = $1`, [key, JSON.stringify(input), jobId]);
+      return jobId;
+    }
+    return reserveWork(tx, profileQueue, key, input);
   };
   return client ? enqueue(client) : transaction(enqueue);
 }

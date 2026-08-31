@@ -1,6 +1,6 @@
 # Discovery operations
 
-Discovery is part of the existing worker process. Startup applies the additive, idempotent `migrations/001-discovery.sql` and creates both queues. Backfill of existing saved profiles is an explicit command, not startup work. There are no scheduled rescans or graph-edge tables.
+Discovery is part of the existing worker process. Startup applies the additive, idempotent migrations `001-discovery.sql` and `003-profile-deduplication.sql` and creates both queues. Backfill and bulk repair of existing data are explicit commands, not startup work. There are no scheduled rescans or graph-edge tables.
 
 ## Flow and durability
 
@@ -15,7 +15,9 @@ flowchart LR
   C --> P
 ```
 
-Each reservation is a `crawl_work` row with `(queue, key)` as its primary key. Numeric IDs identify discovered profiles; Discovery keys are `<profileId>:<list>`, where list is `subscribers`, `followers`, or `following`. Manual profile refreshes have unique `manual:` keys. Older jobs are adopted when delivered. `job_id` identifies the current delivery generation, so retries after commit and obsolete deliveries cannot repeat a committed handoff.
+Each reservation is a `crawl_work` row with `(queue, key)` as its primary key. Numeric IDs identify profiles, including older jobs adopted when delivered; Discovery keys are `<profileId>:<list>`, where list is `subscribers`, `followers`, or `following`. Unknown handle-only seeds use `handle:<normalized-handle>` until their ID resolves. `job_id` identifies the current delivery generation, so retries after commit and obsolete deliveries cannot repeat a committed handoff. Ordinary enqueueing and delivery skip saved profiles without HTTP; intentional refresh requires `enqueue -- <handle> --refresh`, reuses the canonical work row, and coalesces while pending. Completed lists stay completed.
+
+Profile identity changes use short transaction-scoped advisory locks, never a transaction held during HTTP. A returned ID is checked again at commit. Different unresolved handles can require HTTP before their shared identity is known; an interrupted request before database commit can also be retried. This is durable deduplication, not exactly-once HTTP execution. `profile.skipped` and queue outputs explain saved/duplicate/stale skips.
 
 Each saved profile reserves three independent jobs in the same Discovery queue. Each requests only its named list, validates that list, and tracks completion/failure separately. A failed followers job cannot rerun completed subscribers or following work. People repeated across lists still share the existing profile-ID deduplication.
 
@@ -23,7 +25,7 @@ No schema change is needed for list keys. Old combined jobs (numeric key, no `li
 
 Profile save, Discovery enqueue, subscription-author enqueue, and profile completion share one transaction. Discovery reserves its deduplicated child profiles and marks completion in another transaction. PostgreSQL rollback removes both reservations and queue inserts. Jobs are acknowledged only after commit. Concurrent reservations use the database uniqueness constraint, not a read-then-send check.
 
-`crawl_work` retains `pending`, `completed`, or `failed` state, delivery count (`attempts`), latest sanitized `last_error`, and output. It has no automatic retention cleanup. Completed IDs prevent repeated crawling after pg-boss deletes its jobs; failed IDs require explicit replay. This is latest-error retention, not an unlimited attempt-history log. Job delivery counters include deferrals. Legacy failures never redelivered remain subject to their previous pg-boss retention policy.
+`crawl_work` retains `pending`, `completed`, `failed`, or `superseded` state, delivery count (`attempts`), latest sanitized `last_error`, and output. Superseded rows are nonrunnable history with their canonical key in `output.dedup`; they are not successful fetches. Renamed legacy rows retain their previous key in that metadata. It has no automatic retention cleanup. Completed IDs prevent repeated crawling after pg-boss deletes its jobs; failed IDs require explicit replay. Superseded aliases cannot be replayed, and completed profiles require explicit refresh. This is latest-error retention, not an unlimited attempt-history log. Job delivery counters include deferrals. Legacy failures never redelivered remain subject to their previous pg-boss retention policy.
 
 ## Rate limiting and failures
 
@@ -31,7 +33,7 @@ Each queue has its own SDK client. Profile HTTP concurrency matches `PROFILE_QUE
 
 On **every 429**, including protected transport bootstrap and the final response, only the affected job is rescheduled. Honor the full `Retry-After`; missing/invalid headers use 30–31 seconds without escalation. Other jobs and the other queue continue. Long waits become durable scheduled jobs, not sleeps inside the five-minute job timeout. Deferral atomically replaces the delivery and preserves its remaining ordinary retry budget. A job keeps retrying 429s until it succeeds or encounters another error; ordinary failures still have bounded retries. Its deadline survives restart, and its last 429 remains inspectable in the work record.
 
-The worker logs `job.rate_limited` with the queue, job ID, UTC `until`, and `delaySource` (`retry-after` or `fallback`). There is no global cooldown, escalating counter, or database check before each HTTP request. Substack may still rate-limit every request; continuing other jobs cannot guarantee successful throughput during an upstream restriction.
+The worker logs `job.rate_limited` with the queue, job ID, UTC `until`, and `delaySource` (`retry-after` or `fallback`). There is no global cooldown or escalating counter. A profile-delivery database check prevents fetching saved identities; there is no per-HTTP-call cooldown check. Substack may still rate-limit every request; continuing other jobs cannot guarantee successful throughput during an upstream restriction.
 
 Startup/CLI initialization automatically releases pending deliveries marked by the previous global-cooldown implementation, logging `work.legacy_cooldown_released`. It resets the old `crawl_control.blocked_until` and `rate_limit_count` fields, retained for database compatibility. New job-scoped 429 deadlines, ordinary retry schedules, active jobs, and the Discovery pause switch are preserved. Do not run an older worker alongside this version: the old process can still enforce/write the obsolete cooldown.
 
@@ -59,6 +61,28 @@ npm run discovery -- replay profile 86433889
 
 Pause prevents new Discovery fetches, not profile processing or subscription-author discovery. In-flight Discovery may finish. Paused deliveries are delayed by one minute; resume takes effect on their next wakeup. Legacy jobs may split while paused, but their list jobs cannot fetch until resumed. To stop all crawling, stop the application. Explicit `backfill` may enqueue many jobs; it is deduplicated and safe to repeat. Its `queued` count is the number of new list jobs (up to three per profile). `status` counts work records, including completed legacy split records, rather than unique profiles.
 
+## Repair an existing profile backlog
+
+Build first. `npm run repair:profiles -- check` and `verify` use a repeatable-read, read-only transaction, no Substack requests and no pg-boss startup. Unlike the discovery CLI's `status` initialization, these commands do not migrate, release waits or reconcile work. `verify` exits nonzero if work remains to repair. They inspect the configured `DATABASE_URL` and `QUEUE_SCHEMA`; application tables follow the connection search path.
+
+Before `apply`, stop every worker/watch process and enqueue/replay/backfill producer using that database. Discovery pause is insufficient. Verify shutdown and zero active jobs, then take a full backup including `profiles`, `crawl_work`, control data and all pg-boss tables/partitions. Store it outside tracked files and restore-test it in a disposable database. Apply migration `003-profile-deduplication.sql` to the stopped database with a bounded lock timeout before cleanup. Rehearse this sequence on the restored copy first.
+
+```sh
+npm run repair:profiles -- check
+npm run repair:profiles -- apply --workers-stopped --backup-verified
+npm run repair:profiles -- verify
+```
+
+The apply flags confirm operational prerequisites; they are not process detection or backup automation. Apply acquires bounded write-blocking table locks, updates both durable work and queue deliveries in one transaction, then checks conservation before commit. A failed transaction rolls back; a second successful apply is a no-op. Do not run an old worker after repair.
+
+Saved automatic deliveries are canceled. Unsaved duplicates retain their numeric delivery where available, otherwise their oldest valid delivery, with the latest current retry deadline and smallest remaining ordinary retry budget. Keeper retention is extended if its start is delayed. All remaining automatic work uses numeric keys. Historical errors and superseded rows remain inspectable; canceled queue rows age out normally. Identity conflicts, active jobs, orphaned work, live refreshes and unresolved handle-only jobs block apply.
+
+A narrow terminal-failure rule preserves a recorded nonretryable failure when every live copy was queued before that failure and has never been attempted. Those copies are canceled and the canonical row remains failed. Later or attempted copies require explicit recovery review rather than automatic suppression. No retry budget is replenished.
+
+For saved profiles without a recorded successful child handoff, repair reads stored subscription payloads once, reserves only missing authors and missing discovery work, and records `handoffRepaired`. It preserves existing completed, failed and pending lists, including old combined-list guards. This can add useful new jobs while removing duplicates. Invalid stored subscription structure aborts the entire transaction. Saved profile rows and existing discovery rows/jobs are checksummed before and after repair; every retained unsaved identity must still have a current job.
+
+Successful repair leaves the processor stopped. Restart the new build only after `verify` passes. Queue-health cached counts refresh after worker supervision resumes. If recovery is needed after new profiles have been collected, stop workers and preserve those new writes; blindly restoring the earlier backup would lose them.
+
 ## Performance decisions revised
 
 The initial Discovery implementation introduced restrictions without making their throughput impact clear. These have been revised:
@@ -67,7 +91,7 @@ The initial Discovery implementation introduced restrictions without making thei
 | --- | --- | --- |
 | Persistent global 429 cooldown with increasing fallback | One 429 stopped both queues; repeated events extended waits across restarts | Only that job waits; fixed 30–31-second fallback or upstream `Retry-After` |
 | One shared HTTP slot | Discovery and profile requests competed, regardless of configured profile workers | Separate clients; profile HTTP slots match worker concurrency |
-| Database check before every HTTP call | Added latency even when requests succeeded | Removed |
+| Global-cooldown database check before every HTTP call | Added latency even when requests succeeded | Removed; profile deliveries separately check saved identity to prevent duplicates |
 | Default 1-second spacing for all requests | Reduced profile request frequency | Profiles retain default zero; separate list jobs now enforce at least 1 second for Discovery |
 | Automatic backfill before starting workers | Delayed startup and introduced extra work | Explicit `backfill` command |
 | Single-process advisory lock | Prevented running additional worker processes | Removed |

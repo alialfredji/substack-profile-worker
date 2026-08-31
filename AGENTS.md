@@ -7,7 +7,7 @@ Keep these instructions short and practical. Add guidance as real needs appear.
 - `README.md`: setup, development, and operational commands; read first.
 - `src/main.ts`: startup; `src/database.ts`: shared database and queue connections.
 - `api/`: read-only Fastify profile/queue-health API; `frontend/`: React/Vite directory and live queue monitor. They share the root npm package and lockfile.
-- `src/features/profile/`: fetching and discovery (`worker.ts`), jobs and retries (`queue.ts`), storage (`db.ts`), and enqueue CLI (`enqueue.ts`).
+- `src/features/profile/`: fetching and discovery (`worker.ts`), jobs and retries (`queue.ts`), canonical identity (`work.ts`), storage (`db.ts`), enqueue CLI (`enqueue.ts`), and offline repair (`repair.ts`, `repair-cli.ts`).
 - `src/features/discovery/`: relationship-list discovery, backfill, pause/replay CLI; `src/work.ts`: durable work state; `src/substack.ts`: per-queue clients and job-scoped 429 retries.
 - `migrations/`: explicit additive schema changes; `scripts/patch-substack.mjs`: pinned SDK transport hooks.
 - `tests/`: unit tests and PostgreSQL integration tests.

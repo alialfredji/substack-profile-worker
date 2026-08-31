@@ -7,6 +7,31 @@ No worker or queue code is imported at API startup. The API connection sets Post
 `default_transaction_read_only=on`. Keyword search requires the explicit, additive
 `npm run migrate:search` migration before use; the API never performs schema writes.
 
+## Profile actions
+
+Cards include **Message** and, when a usable authored publication is stored,
+**Subscribe**, alongside the existing **View profile** link. No Follow button is included.
+All destination links open new tabs with `rel="noopener noreferrer"`.
+
+- **Message** uses `https://open.substack.com/chat/dm/user/<id>-<name-slug>`.
+  IDs stay as strings; the slug is derived from the display name. If the ID is
+  invalid or the name cannot produce a usable slug, the link opens the profile
+  instead, with a tooltip explaining the fallback.
+- **Subscribe** opens the publication URL's origin plus `/subscribe`. Multiple
+  usable publications open a native expandable chooser of publication links;
+  no publication is chosen automatically. With none, Subscribe is hidden.
+
+These are navigation links, not completed actions. The reader signs in, writes and
+sends messages, or completes signup on Substack. Recipient settings can restrict
+messages; a subscription page may offer plans or a pledge to an existing subscriber.
+Opening Message can initialize an empty conversation. The tool does not store
+credentials, call authenticated write APIs, or track message/subscription state.
+Action controls sit above the card's stretched profile link and remain independently
+keyboard accessible. Backend contracts and database behavior are unchanged.
+
+See the dated [profile action research](PROFILE_ACTIONS_RESEARCH.md) for route
+evidence and limits, including unverified mobile, signed-out and custom-domain flows.
+
 ## API
 
 `GET /api/profiles?q=AI&page=1&pageSize=20&order=relevance&minSubscribers=100&maxSubscribers=500`

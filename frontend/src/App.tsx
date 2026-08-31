@@ -5,6 +5,7 @@ import type { ProfileCard, ProfileQuery, ProfilesResponse } from '../../api/cont
 import { PAGE_SIZES } from '../../api/contracts';
 import { QueueHealth } from './QueueHealth';
 import { PublicationTag } from './PublicationTag';
+import { ProfileActions } from './ProfileActions';
 
 const number = new Intl.NumberFormat('en-US');
 
@@ -41,6 +42,7 @@ function Card({ profile }: { profile: ProfileCard }) {
         </div>
         <span className="visit">View profile <ArrowRight size={14} aria-hidden="true" /></span>
       </div>
+      <ProfileActions profile={profile} />
     </article>
   );
 }

@@ -173,3 +173,9 @@ test('ID-only and renamed profiles resolve by ID; mismatched identities fail', a
   assert.ok(requests.some(url => url.endsWith('/profile/123')));
   await assert.rejects(processProfile({ username: 'example', profileId: 456 }, undefined, client), { name: 'SubstackValidationError' });
 });
+
+test('refresh is explicit and strictly typed', () => {
+  assert.deepEqual(profileInput({ username: '@Example', refresh: true }), { username: 'example', refresh: true });
+  assert.deepEqual(profileInput({ profileId: 123, refresh: false }), { profileId: 123 });
+  for (const refresh of ['true', 1, null]) assert.throws(() => profileInput({ profileId: 123, refresh }));
+});

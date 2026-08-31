@@ -16,7 +16,7 @@ docker compose logs -f app
 
 Look for `profile.saved` and `discovery.completed` in the logs. You can also enqueue an `@handle` or a full `https://substack.com/@handle` URL. An empty database needs a seed. To add missing Discovery work for existing saved profiles, explicitly run `npm run discovery -- backfill` (inside the Docker app when applicable); startup does not backfill.
 
-**Discovery continues automatically:** each fetched profile can queue more people. One seed can lead to many requests. Saved profiles and previously reserved IDs are skipped; manual profile enqueueing refreshes the profile without repeating completed Discovery. Subscribers, followers, and following each have their own job and request in the same Discovery queue. One Discovery worker per process handles them sequentially, with at least one second between request starts. Following is capped at 200 by Substack; no pagination is available. Initial transport setup may add a bootstrap request.
+**Discovery continues automatically:** each fetched profile can queue more people. One seed can lead to many requests. Saved profiles and previously reserved IDs are skipped, including older queue deliveries. Ordinary manual enqueueing also skips saved profiles; use `npm run enqueue -- alialfredji --refresh` for an intentional refresh without repeating completed Discovery. Subscribers, followers, and following each have their own job and request in the same Discovery queue. One Discovery worker per process handles them sequentially, with at least one second between request starts. Following is capped at 200 by Substack; no pagination is available. Initial transport setup may add a bootstrap request.
 
 Inspect, pause, or resume Discovery (after building locally, omit `docker compose exec app`):
 
@@ -56,6 +56,12 @@ npm run build
 npm run enqueue -- alialfredji
 ```
 
+## Repair an older profile backlog
+
+After building, `npm run repair:profiles -- check` audits the queue without changing data or starting a worker. `verify` exits nonzero if repair is still needed. For existing databases, see [the repair runbook](docs/DISCOVERY.md#repair-an-existing-profile-backlog): stop **all** workers and enqueue/replay producers, take and restore-test a full backup, apply migration 003, then run `npm run repair:profiles -- apply --workers-stopped --backup-verified`. The flags attest that those operational steps are done; they do not stop processes or create a backup.
+
+Repair cancels redundant deliveries, preserves one job per unfinished profile and its retry waits/budget, and retains failures and superseded history. It recovers missing historical child handoffs from stored payloads without fetching profiles. It does not restart workers. Never purge the queue or delete completed crawl-work records to perform this cleanup.
+
 ## Browse profiles
 
 With PostgreSQL running and some profiles collected:
@@ -71,6 +77,10 @@ and the Vite frontend on `127.0.0.1:5173`; it does **not** start the worker. The
 only talks to the read-only `/api/profiles` and `/api/queue-health` routes, never directly to PostgreSQL. Both processes bind to
 loopback because this local tool has no authentication.
 
+Vite also accepts `tunnel-5173.alfredji.com` for temporary Cloudflare Tunnel access.
+Starting the tunnel exposes the profile browser and read-only queue API; it does
+not add authentication. Keep the Mac awake and connected while using the tunnel.
+
 The homepage defaults to 10 profile cards per page, with a dropdown for 10, 20, 30,
 40, or 50. The results toolbar shows the visible range on the left, with the page-size
 dropdown and pagination aligned on the right. Pagination also appears at the bottom
@@ -80,6 +90,10 @@ name/handle searches of at least three characters also match substrings and typo
 Each card has name, handle, bio, photo, stored subscriber and follower counts.
 Publication tags open the publication; hover, keyboard focus, or the preview button
 shows its logo and description. Multiple publications appear as separate tags.
+**Message** opens the person's Substack conversation; **Subscribe** opens a
+publication's signup page, with a chooser when several publications are available.
+Subscribe is hidden when no usable publication is stored. These links open new tabs;
+you complete any message or subscription on Substack. No Follow button is included.
 Click the rest of a card to open its profile in a new tab. Sort highest/lowest
 first, or apply an inclusive minimum/maximum subscriber range; leave either bound
 blank for no limit. Changing filters, order, or page size resets to page 1; changing

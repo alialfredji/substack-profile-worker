@@ -21,6 +21,7 @@
     "start": "node --env-file-if-exists=.env dist/main.js",
     "start:web": "node --env-file-if-exists=.env dist/api/main.js",
     "enqueue": "node --env-file-if-exists=.env dist/features/profile/enqueue.js",
+    "repair:profiles": "node --env-file-if-exists=.env dist/features/profile/repair-cli.js",
     "discovery": "node --env-file-if-exists=.env dist/features/discovery/cli.js"
   },
   "dependencies": {

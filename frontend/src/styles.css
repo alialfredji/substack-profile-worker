@@ -108,6 +108,19 @@ select { width: 100%; padding: 0 30px 0 36px; }
 .profile-link::after { content: ''; position: absolute; inset: 0; border-radius: 9px; }
 .profile-link:focus-visible { outline: none; }
 .profile-link:focus-visible::after { outline: 2px solid #171717; outline-offset: 4px; }
+.profile-actions { position: relative; z-index: 1; display: flex; align-items: flex-start; gap: 8px; padding-bottom: 20px; pointer-events: none; }
+.profile-action, .subscribe-chooser { flex: 1; min-width: 0; pointer-events: auto; }
+.profile-action { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 8px 12px; border: 1px solid #ddd; border-radius: 6px; background: #fff; color: #333; font-size: 12px; font-weight: 550; cursor: pointer; }
+.profile-action:hover { background: #f5f5f5; }
+.profile-action svg { flex-shrink: 0; }
+.subscribe-action { background: #171717; border-color: #171717; color: #fff; }
+.subscribe-action:hover { background: #333; }
+.subscribe-chooser summary { list-style: none; }
+.subscribe-chooser summary::-webkit-details-marker { display: none; }
+.subscription-options { list-style: none; margin: 8px 0 0; padding: 4px; border: 1px solid #e5e5e5; border-radius: 6px; background: #fafafa; }
+.subscription-options a { display: block; padding: 10px 8px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; border-radius: 3px; }
+.subscription-options a:hover { background: #eee; }
+.profile-action:focus-visible, .subscription-options a:focus-visible { outline: 2px solid #171717; outline-offset: 3px; }
 .audience-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .followers { color: #666; }
 /* Layer 1 lifts publication controls above the stretched profile link; 30 is the preview overlay. */

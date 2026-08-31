@@ -12,6 +12,7 @@ import { completeWork, Deferred, lockWork, runTrackedJob, skippedResult, type Wo
 import { enqueueDiscovery } from '../discovery/queue.js';
 import { enqueueProfile, normalizeUsername, profileInput, profileQueue, type ProfileJob } from './queue.js';
 import type { Profile } from './db.js';
+import { lockProfileIdentity, savedProfile, supersedeProfileWork } from './work.js';
 
 type ProfileClient = Pick<typeof substack, 'profiles'>;
 type Stage = 'input' | 'fetch' | 'save' | 'enqueue';
@@ -91,7 +92,29 @@ export async function enqueueSubscriptionAuthors(profile: Profile, signal?: Abor
 
 export async function commitProfile(profile: Profile, job: WorkJob) {
   return transaction(async client => {
+    const key = String(profile.profileId);
+    await lockProfileIdentity(client, key);
     if (!await lockWork(client, job)) return false;
+    const { rows: [work] } = await client.query('SELECT key, data FROM crawl_work WHERE job_id = $1', [job.id]);
+    const input = profileInput(work.data);
+    if (input.profileId !== undefined && input.profileId !== profile.profileId) throw new Error('Profile identity changed before commit.');
+    if (work.key !== key) {
+      const canonical = await client.query("SELECT job_id FROM crawl_work WHERE queue = 'profile' AND key = $1 FOR UPDATE", [key]);
+      if (canonical.rowCount) {
+        await supersedeProfileWork(client, job.id, key);
+        job.skipReason = 'duplicate';
+        return false;
+      }
+      await client.query(`UPDATE crawl_work SET key = $2, data = $3,
+        output = COALESCE(output, '{}'::jsonb) || jsonb_build_object('dedup',
+          jsonb_build_object('previousKey', key, 'canonicalKey', $2::text, 'version', 1))
+        WHERE job_id = $1`, [job.id, key, JSON.stringify({ ...input, profileId: profile.profileId })]);
+    }
+    if (!input.refresh && await savedProfile(client, { profileId: profile.profileId }) !== undefined) {
+      await completeWork(client, job, { profileId: profile.profileId, skipped: true, reason: 'already_saved' });
+      job.skipReason = 'already_saved';
+      return false;
+    }
     await saveProfile(profile, client);
     await enqueueDiscovery(client, profile.profileId);
     await enqueueSubscriptionAuthors(profile, job.signal, client);
@@ -172,7 +195,10 @@ export async function handleProfileJob(
     const profile = await process(input, job.signal);
     job.signal?.throwIfAborted();
     stage = 'save';
-    if (!await commit(profile, job)) return skippedResult(job);
+    if (!await commit(profile, job)) {
+      console.log(JSON.stringify({ event: 'profile.skipped', jobId: job.id, reason: job.skipReason ?? 'stale_work' }));
+      return skippedResult(job);
+    }
     const output = { jobId: job.id, username: profile.username, profileId: profile.profileId, saved: true };
     console.log(JSON.stringify({ event: 'profile.saved', ...output }));
     return { id: job.id, status: 'completed', output };

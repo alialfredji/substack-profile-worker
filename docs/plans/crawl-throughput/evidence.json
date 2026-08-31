@@ -1,0 +1,27 @@
+{
+  "description": "Profile-only measurements, not an established Substack quota or mixed-crawler benchmark.",
+  "dateStockholm": "2026-08-31",
+  "startedAt": "2026-08-30T23:02:20.223Z",
+  "endedAt": "2026-08-30T23:21:29.986Z",
+  "sdk": "@alialf/substack-api@0.2.2",
+  "method": "profiles.getByHandle",
+  "sdkRetries": 0,
+  "authenticated": false,
+  "queueUsed": false,
+  "databaseReadOnly": true,
+  "totalRequests": 610,
+  "successes": 609,
+  "rateLimited": 1,
+  "distinctProfiles": 609,
+  "recoveryQuietSecondsApprox": 150,
+  "retryAfterOn429": null,
+  "stages": [
+    {"rps":0.25,"concurrency":4,"requests":15,"successes":15,"http429":0,"seconds":56.17},
+    {"rps":0.5,"concurrency":4,"requests":30,"successes":30,"http429":0,"seconds":58.28},
+    {"rps":1,"concurrency":4,"requests":40,"successes":39,"http429":1,"seconds":42.00},
+    {"rps":0.5,"concurrency":4,"requests":150,"successes":150,"http429":0,"seconds":298.16},
+    {"rps":0.75,"concurrency":4,"requests":150,"successes":150,"http429":0,"seconds":199.01},
+    {"rps":0.75,"concurrency":4,"requests":150,"successes":150,"http429":0,"seconds":198.92,"gapBeforeSecondsApprox":11},
+    {"rps":0.625,"concurrency":1,"requests":75,"successes":75,"http429":0,"seconds":118.55}
+  ]
+}

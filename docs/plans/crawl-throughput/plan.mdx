@@ -1,0 +1,154 @@
+---
+title: Faster crawling with two clients and one measured budget
+description: Proposed architecture, rate-control behavior, calibration experiment, and rollout. No implementation changes.
+---
+
+# Faster crawling with two clients and one measured budget
+
+**Proposal only — not implemented.** Keep the separate Profile and Discovery Substack API clients that already exist. Add a small coordinator for when their HTTP requests may start. Find the fastest sustainable settings by measuring successful work, then backing off when Substack rejects traffic.
+
+The selected priority is **fast profile growth: maximize useful new profiles saved over time while maintaining visible, nonzero Discovery progress**. More clients or workers do not create more upstream allowance. The experimentally clean profile rate is a starting point; Discovery and mixed traffic have not yet been calibrated.
+
+**Next task: measure Discovery and mixed traffic first, using an isolated process outside the queues.** Use those results to finalize rate caps and assess whether shared throttling is necessary before approving implementation. This plan revision starts neither experiments nor implementation.
+
+> **Recommended direction:** Keep two SDK clients. Coordinate their request budget. Keep database transactions and retries separate. Start with one worker process and one in-flight slot per queue; tune rates before adding concurrency.
+
+## 1. What is a client, and what do we already have?
+
+| Term | In this project | What it controls |
+|---|---|---|
+| Queue | PostgreSQL / pg-boss `profile` or `discovery` | Which work exists and when a job is eligible |
+| Worker | Code registered with `boss.work(...)` | Claims a job, fetches, validates, and commits it |
+| Substack API client | An object created by `createSubstackClient(...)` | HTTP transport, SDK methods, connection/session state, timeouts, pacing |
+| Concurrency | Number of requests allowed in flight | Overlap while responses are slow; not requests/second |
+| Request spacing | Minimum time between actual HTTP starts | Request rate; 1,600ms corresponds to at most 0.625 starts/second |
+| Proposed coordinator | Shared by both clients inside one worker process | Aggregate pacing, queue allocation, and reaction to 429s |
+
+`src/substack.ts` already creates `substack = createQueueClient('profile')` and `discoverySubstack = createQueueClient('discovery')`. Profile uses `profiles.getByHandle` or `getByUserId`; Discovery uses `http.requestRaw` for a single subscriber/follower/following list. These are two **Substack SDK client instances**, not two API accounts, IP addresses, or known independent quotas.
+
+<Diagram id="architecture-comparison" data={{"frame":"hide","html":"<div class='arch'><section class='diagram-panel'><h3>Today · independent pacing</h3><div class='lanes'><div class='diagram-node'><strong>Profile queue</strong><small>Profile worker</small></div><div class='diagram-node'><strong>Discovery queue</strong><small>Discovery worker</small></div><div class='arrow'>↓</div><div class='arrow'>↓</div><div class='diagram-node'><strong>Profile SDK client</strong><small>Own delay + slots</small></div><div class='diagram-node'><strong>Discovery SDK client</strong><small>Own delay + slot</small></div><div class='arrow'>↘</div><div class='arrow'>↙</div><div class='diagram-box wide'><strong>Substack</strong><small>Traffic adds together</small></div></div><p class='diagram-muted'>A 429 delays one job. Both clients can continue sending other requests at the same speed.</p></section><section class='diagram-panel'><h3>Proposed · coordinated starts</h3><div class='lanes'><div class='diagram-node'><strong>Profile queue</strong><small>Profile worker</small></div><div class='diagram-node'><strong>Discovery queue</strong><small>Discovery worker</small></div><div class='arrow'>↓</div><div class='arrow'>↓</div><div class='diagram-node'><strong>Profile SDK client</strong><small>Separate transport + slot</small></div><div class='diagram-node'><strong>Discovery SDK client</strong><small>Separate transport + slot</small></div><div class='arrow'>↘</div><div class='arrow'>↙</div><div class='diagram-box wide control'><strong>Shared request coordinator · NEW</strong><small>Aggregate spacing · lane caps · fair allocation</small><small>429 → pause, lower rate, slow probes</small></div><div class='arrow wide'>↓ one permitted request start</div><div class='diagram-box wide'><strong>Substack</strong><small>Responses feed the coordinator</small></div></div></section></div>","css":".arch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.arch section{padding:18px}.arch h3{margin:0 0 18px}.lanes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.lanes .wide{grid-column:1/-1}.lanes .diagram-node,.lanes .diagram-box{padding:14px;text-align:center}.lanes small{display:block;margin-top:7px;color:var(--wf-muted);line-height:1.45}.arrow{text-align:center;color:var(--wf-muted);padding:3px}.control{border:2px solid var(--wf-accent)!important;background:var(--wf-accent-soft)}.arch p{line-height:1.5;margin:18px 0 0}@media(max-width:720px){.arch{grid-template-columns:1fr}}","caption":"The proposed coordinator is invoked by both clients' transport hooks. It does not combine their queues, merge their sessions, or serialize response completion."}} />
+
+At 1,600ms **per client**, two independent clients can together attempt roughly 1.25 starts/second. At 1,600ms **shared**, their combined ceiling is 0.625 starts/second. A slow Discovery response may overlap a later Profile request; coordinating starts does not mean waiting for every response before allowing the other queue to proceed.
+
+## 2. Evidence: what the experiment actually established
+
+610 anonymous HTTP profile requests produced 609 successes and one 429. The test used the installed SDK with retries disabled, real stored handles, response identity checks, and no queue or profile writes.
+
+| Profile-only test | Result | Interpretation |
+|---|---|---|
+| 0.25/sec, 15 requests | 15 succeeded | Slow baseline |
+| 0.50/sec, initial 30 requests | 30 succeeded | Short passing trial |
+| 1.00/sec, stopped on first 429 | 39 succeeded; one 429 | Observed failure after earlier traffic; not a fixed quota |
+| 0.50/sec after recovery | 150 succeeded over about five minutes | Sustained lower-rate evidence |
+| 0.75/sec, two adjacent runs | 300 succeeded over two approximately 199s runs, with an 11s gap | Highest clean tested profile rate |
+| 0.625/sec, concurrency 1 | 75 succeeded over about two minutes | Directly tested conservative configuration |
+
+The failed profile succeeded when retried approximately 150 seconds later. Substack supplied no `Retry-After`. This does not identify its reset window. Discovery, mixed workloads, and all-day reliability remain unmeasured. See `evidence.json` beside this plan for the aggregate stage measurements.
+
+**Working baseline:** 1,600ms spacing for profile-only traffic; 1,334ms is the higher measured candidate with less headroom. Neither is a guaranteed Substack limit. For initial mixed calibration, begin more conservatively at a **2,000ms aggregate interval**, then adjust from evidence.
+
+## 3. One budget, two kinds of useful work
+
+To serve the selected **fast profile growth** priority, start with a **3 Profile : 1 Discovery** request-start allocation when both queues want to run. Unused turns are immediately available to the other queue, subject to its own cap. This ratio is a starting policy, not an experimentally proven optimum. Measure Discovery yield and lag before tuning it; keep Discovery progressing rather than silently starving it.
+
+<Diagram id="request-budget" data={{"frame":"show","html":"<section class='budget'><h3>Illustration: one shared start every 1.6 seconds</h3><div class='slots'><div class='diagram-node p'><small>0.0s</small><strong>Profile</strong></div><div class='diagram-node p'><small>1.6s</small><strong>Profile</strong></div><div class='diagram-node p'><small>3.2s</small><strong>Profile</strong></div><div class='diagram-node d'><small>4.8s</small><strong>Discovery</strong></div><div class='diagram-node p'><small>6.4s</small><strong>Profile</strong></div><div class='diagram-node p'><small>8.0s</small><strong>Profile</strong></div><div class='diagram-node p'><small>9.6s</small><strong>Profile</strong></div><div class='diagram-node d'><small>11.2s</small><strong>Discovery</strong></div></div><div class='cases'><div class='diagram-box'><strong>Profile alone</strong><p>Can use all available starts.</p></div><div class='diagram-box'><strong>Both waiting</strong><p>Share the same budget; they do not each receive the full rate.</p></div><div class='diagram-box'><strong>Slow list response</strong><p>A later Profile start can overlap it. Each lane retains its own in-flight slot.</p></div></div></section>","css":".budget h3{margin:0 0 18px}.slots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.slots div{padding:14px}.slots small{display:block;color:var(--wf-muted);margin-bottom:8px}.slots .p{border-top:3px solid var(--wf-accent)}.slots .d{border-top:3px solid var(--wf-warn)}.cases{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:20px}.cases div{padding:14px}.cases p{color:var(--wf-muted);line-height:1.5;margin:8px 0 0}@media(max-width:600px){.slots{grid-template-columns:repeat(2,minmax(0,1fr))}.cases{grid-template-columns:1fr}}","caption":"Illustrative allocation after calibration, not a measured mixed-workload result. Permit spacing applies to actual HTTP calls, including ID resolution and protected-transport bootstrap calls."}} />
+
+**Why a shared budget first?** A 429 does not tell us whether Substack counted requests per IP, session, resource, or endpoint. Keep a conservative aggregate guard while measuring each lane. If mixed tests later support independent limits, loosen the aggregate guard and tune separate lane caps; the two-client architecture already supports that. Sharing forever is not a predetermined conclusion.
+
+### Saved profiles versus full relationship coverage
+
+Saving a profile normally reserves three Discovery jobs. Discovery lists then reserve additional unseen profiles. This feedback loop can grow the backlog faster than it drains.
+
+<Diagram id="crawl-cycle" data={{"frame":"show","html":"<div class='cycle'><div class='diagram-box'><strong>1 · Profile request</strong><p>Fetch one known handle and save the profile.</p></div><div class='diagram-box'><strong>2 · Three list jobs</strong><p>Subscribers · Followers · Following</p></div><div class='diagram-box'><strong>4 · Back into Profile</strong><p>Each new ID becomes durable deduplicated work.</p></div><div class='diagram-box'><strong>3 · Relationship results</strong><p>Lists may reveal many new people, or mostly duplicates.</p></div></div><p class='cycle-note'>Flow: 1 → 2 → 3 → 4 → 1. Profile subscription authors can also add work directly.</p>","css":".cycle{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.cycle .diagram-box{padding:18px}.cycle p,.cycle-note{color:var(--wf-muted);line-height:1.5}.cycle-note{margin-bottom:0}@media(max-width:560px){.cycle{grid-template-columns:1fr}}","caption":"The existing durable work and transaction boundaries stay intact. Increasing discovery coverage is different from maximizing immediate profile saves."}} />
+
+At a hypothetical 37.5 HTTP starts/minute, known-handle profiles alone could approach 37.5 saves/minute before overhead. Fetching each profile **plus all three lists** requires at least four calls, giving an ideal ceiling around **9.4 fully expanded profiles/minute** under that same budget. Extra ID-resolution, bootstrap requests, retries, and upstream list caps reduce this. Previously completed work is skipped.
+
+A 3:1 allocation favors immediate saves but can grow Discovery lag: one new profile may add three list jobs while only one Discovery turn is allocated per three Profile turns. Show that lag explicitly. Under the selected priority, accept slower full relationship coverage in exchange for faster profile growth; complete relationship coverage is not the primary throughput target.
+
+## 4. Proposed rate-control behavior
+
+Implement a small bounded scheduler at the existing transport-hook boundary, not a replacement for pg-boss. It grants one start at a time, preserves per-lane caps, checks cancellation immediately before granting, and never accumulates burst credit while idle. A single source of pacing avoids accidentally sleeping once in the SDK and again in the coordinator.
+
+<Diagram id="rate-feedback" data={{"frame":"show","html":"<div class='states'><div class='diagram-box'><strong>RUN</strong><p>Grant paced starts. Measure successful work and 429s.</p><small>429 → PAUSE</small></div><div class='diagram-box'><strong>PAUSE</strong><p>Persist deadline. Stop new polling and request starts.</p><small>Deadline reached → PROBE</small></div><div class='diagram-box'><strong>PROBE</strong><p>Send one slow request; only one probe in flight across both lanes.</p><small>Success → RECOVER · 429 → longer PAUSE</small></div><div class='diagram-box'><strong>RECOVER</strong><p>Resume at half the former rate. Increase slowly within a validated ceiling.</p><small>Clean window → RUN · 429 → PAUSE</small></div></div>","css":".states{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.states .diagram-box{padding:18px}.states p{color:var(--wf-muted);line-height:1.5}.states small{display:block;color:var(--wf-accent);line-height:1.5}@media(max-width:560px){.states{grid-template-columns:1fr}}","caption":"Initial conservative scope is both clients in one process. In-flight requests may finish after a 429; no new starts are allowed. Narrower cooldown scope requires further measurements."}} />
+
+Proposed policy defaults are **engineering choices to validate**, not discovered upstream rules:
+
+- Honor a valid `Retry-After` in full. With none, wait 120 seconds plus a small positive jitter; repeated throttling doubles that fallback up to 15 minutes. Never shorten a longer server-specified deadline.
+- On 429, stop granting permits immediately; persist the pause before resuming later. Resume at half the pre-limit rate. A clean five-minute window may raise the rate by at most 10%, without crossing the experimentally approved cap. Reset the escalation level only after a sustained clean window, not one success. Bound minimum recovery speed explicitly to keep progress visible.
+- Pause only the application's registered polling workers via their stored pg-boss worker IDs; do not stop pg-boss maintenance or the web API. Use `offWork(..., { wait: false })` from a lifecycle controller, outside the worker callback. Already claimed jobs either finish safely or use the existing durable deferral path. Resume with `boss.work(...)` exactly once per lane. Verify these lifecycle semantics against installed pg-boss 12.28.1 in tests.
+- Distinguish a real upstream `RATE_LIMITED` event from a request postponed by the controller. Add a separate controller-wait reason; do not count every waiting job as another 429. Only actual 429 responses increase the escalation counter.
+- Do not sleep through minute-long pauses inside five-minute job leases, and do not churn through thousands of ready jobs merely to requeue them with the same deadline.
+- Retain the existing remaining ordinary retry budget and transactional replacement-job handoff. An HTTP rate limit must not silently discard profile work or restart already completed sibling lists.
+
+## 5. Measurement-first delivery sequence
+
+### Phase 1 — measure Discovery and mixed traffic first
+
+This is the selected next task. Run a temporary experiment harness with the installed Substack SDK, not the production queue workers or the proposed production coordinator. Verify the crawler is stopped before testing; read sample profiles through a read-only database connection. Do not enqueue jobs, save profiles, apply migrations, or change runtime configuration. Give every trial a finite request budget and deadline before starting it.
+
+1. Discovery alone: a bounded sample of stored IDs; treat subscribers, followers, and following as separate measured list types. Start at one HTTP call every four seconds, stop on the first 429, and account for protected-transport bootstrap requests. Validate response contents as well as status codes.
+2. Mixed experiment: one Profile SDK client and one Discovery SDK client in the isolated harness, each with concurrency 1. Begin with one aggregate start every two seconds, Profile lane floor 1,600ms, Discovery lane floor 4,000ms, and the 3:1 allocation. A temporary shared timer enforces this test schedule without requiring production implementation. These are conservative test settings, not demonstrated safe limits.
+3. Increase aggregate allowance in small steps only when the prior window is clean and both request streams progress. Hold one lane steady while adjusting the other to look for coupled versus endpoint-specific throttling. On 429, stop the step and honor the full Retry-After or a conservative fallback cooldown rather than continuing to provoke failures.
+4. Validate a clean mixed candidate for at least 30 minutes within the declared budget; stop early if throttled. Compare with an equally long lower-rate baseline and similar sample mix. Measure **successful distinct profile fetches/minute**, actual HTTP starts, 429s, and distinct candidate IDs yielded per Discovery request. Compare candidates with stored IDs read-only. Because this harness does not save records and uses existing profiles, its fetch throughput is a proxy—not a measurement of net-new saves or production queue drain.
+5. Raise concurrency from 1 to 2 only if measured request latency leaves permitted start slots unused. Never raise both concurrency and rate in the same trial. Do not add worker processes during calibration.
+
+**Phase 1 handoff:** return a profile-growth-focused comparison of Discovery-alone, profile-alone, and mixed results; recommended aggregate/per-lane caps; evidence for or against shared restriction scope; and remaining uncertainty. Revise the implementation proposal from that evidence. Do not proceed automatically to code changes.
+
+### Phase 2 — coordination, durability, and observability, after review
+
+Only after Phase 1 results are reviewed and implementation is separately approved, build the smallest coordinator justified by those measurements. The architecture below is provisional until then; independent lane limits may be sufficient if evidence supports them.
+
+Keep the first implementation slice to one worker process. An in-memory arbiter controls normal starts without a database query per request. Persist only rate changes, cooldown transitions, and periodic metrics. Enforce one pacing owner with a dedicated session-level PostgreSQL advisory lock, acquired before workers start. A second worker must fail clearly rather than multiply the budget; losing the lock connection stops request starts. The read-only API is not subject to this lock.
+
+Add a new additive migration, tentatively `migrations/003-crawl-pacing.sql` (recheck numbering before implementation). Store new controller state in `crawl_rate_control`: `scope` primary key, `interval_ms`, `paused_until`, `cooldown_level`, `updated_at`. **Do not reuse the legacy `crawl_control.blocked_until` fields**: `releaseLegacyCooldown()` currently clears those on initialization. Restore new deadlines before starting either worker. Retain these rows during rollback so a restart cannot erase an upstream deadline.
+
+Normal scheduling lives in memory; a small periodic snapshot lets the existing read-only Queue Health view show target/actual request rate, actual 429 responses, controller state, remaining pause, save rate, and Discovery completion/yield/lag. Extend the existing worker metrics and API contracts, keeping timestamps and stale-data labels. Store bounded minute summaries with seven-day retention if trend comparison needs new persistence; do not log profile bodies or cookies.
+
+### Phase 3 — verify real profile growth and tune allocation
+
+In a separately approved production canary, measure **new unique saves/minute**, queue drain, and Discovery yield/lag; then observe a longer operational window. These actual worker results must validate the isolated fetch-rate proxy.
+
+If profile backlog is already large, favor saving those profiles; spend Discovery capacity where it adds useful new candidates. Keep a documented minimum Discovery share and display lag. Tune the initial 3:1 ratio for the selected fast-profile-growth goal using unique-candidate yield and available backlog. Do not silently abandon lists or completed-work deduplication to make a throughput number look better.
+
+## 6. Concrete code changes, if approved
+
+<TabsBlock id="code-map" orientation="vertical" tabs={[{"id":"current-wiring","label":"Existing clients","blocks":[{"id":"existing-clients-code","type":"annotated-code","data":{"filename":"src/substack.ts · existing wiring","language":"typescript","code":"const client = createSubstackClient({\n  retries: 0, timeoutMs: 15_000, concurrency,\n  minDelayMs: queue === 'discovery' ? Math.max(1000, minDelayMs) : minDelayMs,\n  validate: 'strict', debug: false, transportHooks: createTransportHooks(),\n});\n\nexport const substack = createQueueClient('profile');\nexport const discoverySubstack = createQueueClient('discovery');","annotations":[{"lines":"3-4","label":"Change the pacing boundary","note":"The clients currently pace independently. Bind queue-aware hooks to the same coordinator; avoid duplicate SDK/coordinator delays."},{"lines":"7-8","label":"Keep the split","note":"These are already two distinct Substack API client instances. Preserve separate transport state and in-flight limits."}]}}]},{"id":"planned-controller","label":"Proposed coordinator","blocks":[{"id":"controller-shape","type":"annotated-code","data":{"filename":"src/rate-control.ts + src/substack.ts · planned shape, not current code","language":"typescript","code":"const pacing = createRateController(policy, durableState);\n\nfunction createTransportHooks(queue: WorkQueue) {\n  return {\n    beforeRequest: signal => pacing.acquire(queue, signal),\n    afterResponse: response => pacing.observe(queue, response),\n  };\n}\n\n// Both createQueueClient calls receive the same pacing instance.\n// SDK retries remain disabled. Queue transactions own job retries.","annotations":[{"lines":"1","label":"One owner","note":"Shared scheduling in one process, backed by durable cooldown state and a dedicated ownership lock. No database round trip per ordinary request."},{"lines":"5-6","label":"Every physical request","note":"Use existing observedFetch hooks, which also surround redirects and protected bootstrap. A permit controls a request start; status observations control recovery."},{"lines":"10-11","label":"Keep work durable","note":"The coordinator does not save profiles or acknowledge jobs. Existing queue-specific handlers and transactional handoffs retain those responsibilities."}]}}]},{"id":"durable-wait","label":"Existing retry handoff","blocks":[{"id":"handoff-code","type":"annotated-code","data":{"filename":"src/work.ts · existing deferWork excerpt","language":"typescript","code":"const id = randomUUID();\nconst sent = await boss.send(work.queue, { ...work.data, workKey: work.key }, {\n  id, startAfter: until,\n  retryLimit: Math.max(0, job.retryLimit - job.retryCount),\n  db: queueDb(client),\n});","annotations":[{"lines":"2-5","label":"Preserve this invariant","note":"The replacement delivery and durable work pointer update remain in the same transaction. A pacing wait does not consume the remaining ordinary failure retries."}]}}]}]} />
+
+| Implementation area | Planned change | Must remain true |
+|---|---|---|
+| `src/rate-control.ts` — new | Abort-aware shared arbiter; fair lane selection; pause/probe/recovery state | No burst credit, no starvation among eligible lanes, bounded waiters |
+| `src/substack.ts` | Queue-aware hooks sharing one coordinator; explicit policy parsing | Two SDK clients; ordinary SDK retries remain zero |
+| `scripts/patch-substack.mjs` | Verify all request paths stay covered; only extend hook metadata if needed for measurements | Version-pinned patch; bootstrap and final 429 observed; no automatic bypass |
+| `src/main.ts`, `src/database.ts` | Initialize durable state/ownership before workers; lifecycle pause/resume; safe shutdown | Losing ownership stops network starts; API remains independent |
+| `src/features/profile/worker.ts`, `src/features/discovery/worker.ts` | Return/store polling worker IDs for lifecycle control | One list per Discovery job; preserve existing handler transactions |
+| `src/work.ts` | Preserve deferral transaction; distinguish real 429 from controller waiting | Existing deadlines, retry budgets, stale-generation protection survive |
+| New migration + `src/features/discovery/index.ts` initialization boundary | Apply new state schema idempotently before work begins | Legacy cleanup cannot erase new controller state |
+| `api/queue-health.ts`, `api/contracts.ts`, `frontend/src/QueueHealth.tsx` | Extend existing health data with worker-written pacing metrics and sample age | Read-only API; no browser-driven crawling or writes |
+| `.env.example`, `compose.yaml`, `README.md`, `docs/DISCOVERY.md`, `docs/QUEUE_HEALTH.md` | Explicit aggregate/per-lane settings, Docker parity, metric meanings, recovery runbook | No conflicting knobs or hardcoded Docker zero-delay override |
+
+Retain `PROFILE_QUEUE_LOCAL_CONCURRENCY` and batch size. Proposed policy names should distinguish aggregate spacing from lane caps (`SUBSTACK_REQUEST_INTERVAL_MS`, `PROFILE_REQUEST_INTERVAL_MS`, `DISCOVERY_REQUEST_INTERVAL_MS`). Deprecate the ambiguous shared `SUBSTACK_MIN_DELAY_MS` through a documented compatibility mapping and startup warning; reject contradictory settings. Final names and defaults are part of implementation review, not edits made by this plan.
+
+## 7. Verification and rollout gates
+
+<Checklist id="verification-gates" items={[{"id":"pacing-unit","label":"Deterministic clock tests: aggregate spacing, lane caps, 3:1 allocation, unused-capacity borrowing, cancellation, and no burst after idle."},{"id":"feedback-unit","label":"429 tests: full Retry-After, increasing jittered fallback, one recovery probe, half-rate resume, bounded slow increases, and actual-429-only counters."},{"id":"transport-contract","label":"Extend tests/discovery.test.ts to prove normal profile, ID-resolution, protected bootstrap, list responses, and final 429 use the same hooks."},{"id":"durability-integration","label":"Extend PostgreSQL integration tests: replacement handoff rollback, remaining retry budget, new cooldown survives restart and legacy cleanup, and sibling lists are not repeated."},{"id":"lifecycle-integration","label":"Verify offWork/work lifecycle on installed pg-boss: no new claims during pause, no callback deadlock, no duplicate workers on resume, and safe shutdown during a probe."},{"id":"ownership-integration","label":"Two-process smoke: second pacing owner cannot start; lock-connection loss halts requests; API still works independently."},{"id":"ui-smoke","label":"Queue Health browser smoke: worker-written rates, actual 429s, pause/probe state and sample freshness agree with known test events. No dashboard writes."},{"id":"repo-checks","label":"Run rtk npm run check, rtk npm test, rtk npm run build, plus PROFILE_TEST_DATABASE_URL integration tests; report any skipped checks."},{"id":"live-canary","label":"Approved bounded live Discovery and mixed tests precede increasing the operational cap. Save results with sample mix, duration, actual request starts, useful throughput and failures."}]} />
+
+First complete the isolated Phase 1 measurements and review their recommendations. After separate implementation approval and the code-verification gates, roll out by stopping old workers, applying additive schema/configuration, starting one new owner at the measured conservative cap, inspecting health, and performing the approved production canary. Keep failed work available for explicit replay. Rollback means stopping the new worker and preserving cooldown deadlines; never resume an older uncoordinated worker before an outstanding upstream wait ends. No destructive queue resets or profile migrations are part of this proposal.
+
+**Not in the first slice:** Redis, a new queue library, separate services, rotating IPs/accounts, more workers to get around restrictions, per-request SQL locking, an unlimited attempt-history table, or a promise to eliminate all 429s.
+
+## Evidence and sources
+
+- Local measured stage data: `evidence.json`; source experiment was `/tmp/profile-rate-investigation.Bw0cC3/results.json`. Measurements were profile-only on August 31, 2026, Stockholm time.
+- Current code: `src/substack.ts`, `scripts/patch-substack.mjs`, `src/work.ts`, `src/features/profile/worker.ts`, `src/features/discovery/worker.ts`, `src/main.ts`, and `docs/DISCOVERY.md`. Existing separate clients and job-scoped deferrals were verified while planning.
+- HTTP leaves the counting scope unspecified and may include Retry-After: [RFC 6585 section 4](https://datatracker.ietf.org/doc/html/rfc6585#section-4).
+- Backoff, jitter, and controlled retries prevent failure amplification; they do not establish Substack quotas: [AWS reliability guidance](https://docs.aws.amazon.com/wellarchitected/latest/framework/rel_mitigate_interaction_failure_limit_retries.html).
+- Worker registration/removal has dedicated lifecycle operations: [pg-boss worker API](https://pgboss.io/api/workers). Confirm behavior against the installed version during implementation.
+
+## Resolved decisions
+
+| Decision | Selected answer | Effect on the plan |
+|---|---|---|
+| `success-priority` | **Fast profile growth** | Start 3:1 Profile:Discovery when both are ready, borrow unused capacity, and show relationship lag. Optimize net-new profile saves rather than full relationship coverage. |
+| `approval-scope` | **Measure Discovery and mixed traffic first** | Complete isolated, read-only Phase 1 experiments and review the evidence before approving production implementation. |
+
+Both choices from `open-questions` are resolved. Rate caps and restriction scope remain empirical unknowns for Phase 1, not unanswered preference questions. This document update itself does not run experiments or approve implementation.

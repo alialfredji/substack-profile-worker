@@ -1,0 +1,72 @@
+---
+title: Stop duplicate profile work
+description: Approved design, implemented 31 August 2026. Actual cleanup results and restart instructions are in completion.md.
+---
+
+**Recommendation:** give each profile ID one durable work record, skip already-saved profiles before fetching, and repair the existing backlog during a controlled worker stop. Keep one job for every person we still need to collect.
+
+**Implemented and repaired, 31 August 2026.** This is the approved design and its original audit snapshot. The companion `completion.md` contains actual results and restart instructions; `implementation.md` retains the detailed implementation baseline.
+
+## What we can recover
+
+The read-only database snapshot at **14:44 Stockholm, 31 August 2026** contained:
+
+| Existing work | Count | Planned treatment |
+|---|---:|---|
+| Jobs for saved profiles | 7,167 | Retire without fetching |
+| Extra copies for unsaved profiles | 8,265 | Keep one job per person |
+| Distinct unsaved profiles | 321,857 | Preserve their work |
+| Discovery list jobs | 28,004 | Preserve; no duplicates found |
+
+That is **15,432 redundant profile jobs** in this snapshot. Counts will change while the worker runs. This is removable queue work, not a measured speedup or a count of requests already wasted. The 9,966 stored profiles were unique, with no evidence of repeated committed updates in their timestamps.
+
+## Why it happens, and what changes
+
+Older jobs use a job UUID as their crawl-work key. Newer jobs use the person's numeric profile ID. The system can therefore see two different work records for the same person. Also, a job already waiting in the queue is not checked against saved profiles immediately before fetching.
+
+<Diagram id="dedup-current-target" title="One identity for each person" data={{"frame":"hide","html":"<div class='identity-grid'><section class='diagram-panel'><h3>Current</h3><div class='diagram-box'>Legacy job → job UUID</div><div class='diagram-box'>New job → profile ID</div><p>Two runnable records can point to the same person.</p></section><section class='diagram-panel'><h3>Planned</h3><div class='diagram-box'>Legacy + new jobs → profile ID</div><div class='diagram-box'>Saved? Finish without HTTP.</div><div class='diagram-box'>Unfinished? Keep one delivery.</div><p>Other copies become nonrunnable history.</p></section></div>","css":".identity-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.identity-grid section{padding:18px}.identity-grid h3{margin:0 0 14px}.identity-grid .diagram-box{padding:12px;margin:10px 0}.identity-grid p{line-height:1.5;margin-bottom:0}@media(max-width:640px){.identity-grid{grid-template-columns:1fr}}"}} />
+
+The build has four parts:
+
+1. **One profile identity:** new and legacy automatic jobs use the same numeric key in `crawl_work`.
+2. **A check before fetching:** saved profiles finish as skipped, without an HTTP request or repeated child enqueueing.
+3. **An explicit refresh option:** ordinary enqueueing skips saved work; `--refresh` intentionally updates a profile. Completed discovery lists remain completed.
+4. **A repair command:** preview and verify changes, then update queue jobs and crawl-work records atomically. Redundant jobs become canceled; old work aliases become superseded history.
+
+## How we clean existing data safely
+
+| Situation | What happens |
+|---|---|
+| Profile is already saved | Cancel its automatic jobs; record durable completion |
+| Person is unsaved but queued twice | Keep one valid job; retire the others |
+| Person is unsaved and queued once | Keep the job |
+| Job is waiting after a rate limit | Keep its retry deadline and remaining retry budget |
+| Work has failed, lost its job, or has conflicting identity | Report it for recovery; never silently drop it or reset retries |
+| Relationship list is complete | Leave it complete |
+
+**Subscriptions and subscribers differ:** subscription authors come from the saved profile payload; subscribers, followers and following each have separate list work. We will preserve completed handoffs. Where old saved data lacks proof that its authors were queued, recover the missing handoff from the stored payload once, without fetching the profile again.
+
+The rollout order is **build and test → rehearse on a database copy → stop all workers/producers → backup and restore-check → fresh audit → atomic repair → verify → restart the fixed worker**. Pausing Discovery alone is insufficient. No queue truncation or deletion of saved profiles is planned.
+
+## Where the code changes
+
+| Area | Main files |
+|---|---|
+| Identity, saved checks and refresh | `src/features/profile/queue.ts`, `worker.ts`, `enqueue.ts`; new `work.ts` helper |
+| Legacy adoption, retry fencing and replay | `src/work.ts` |
+| Superseded history and startup | New migration `003-profile-deduplication.sql`; feature initialization |
+| Existing-data repair | New profile `repair.ts` and `repair-cli.ts` |
+| Proof and operating instructions | Profile/repair integration tests, README, Discovery and queue-health docs |
+
+## What must be true before we call it done
+
+- **Zero duplicate live automatic profile IDs**, and zero automatic jobs for already-saved profiles.
+- Every valid unfinished profile from before cleanup still has work afterward; missing historical handoffs may add new, uniquely identified work.
+- Saved profile data and completed discovery lists are unchanged by cleanup.
+- Retry waits are not shortened and retry budgets are not reset.
+- The dry-run makes no changes; a failed apply rolls back; running repair twice makes no further changes.
+- Tests prove saved-profile jobs make **zero HTTP calls**, and legacy/numeric duplicates normally produce one fetch.
+
+Retries after failed or interrupted requests remain necessary. Two unknown handles cannot always be recognized as one person before resolution; all automatic jobs in the audited backlog had IDs. The benefit we will measure is **more newly saved profiles per minute with unchanged rate settings**, rather than a promised percentage improvement.
+
+**Completed:** code, tests, backup rehearsal and live database cleanup. The processor remains stopped; use the companion `completion.md` report for restart instructions.

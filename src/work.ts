@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { JobResult } from 'pg-boss';
 import { boss, database, queueDb, queueSchema, transaction } from './database.js';
+import { adoptProfileWork } from './features/profile/work.js';
 
 export type WorkQueue = 'profile' | 'discovery';
 export interface WorkJob {
@@ -10,6 +11,7 @@ export interface WorkJob {
   retryCount: number;
   retryLimit: number;
   signal?: AbortSignal;
+  skipReason?: string;
 }
 
 export class Deferred extends Error {
@@ -28,7 +30,9 @@ export async function reserveWork(client: PoolClient, queue: WorkQueue, key: str
 }
 
 export async function completeWork(client: PoolClient, job: WorkJob, output: object) {
-  await client.query(`UPDATE crawl_work SET state = 'completed', output = $2, updated_at = NOW()
+  await client.query(`UPDATE crawl_work SET state = 'completed',
+    output = $2::jsonb || CASE WHEN output ? 'dedup' THEN jsonb_build_object('dedup', output->'dedup') ELSE '{}'::jsonb END,
+    updated_at = NOW()
     WHERE job_id = $1`, [job.id, JSON.stringify(output)]);
 }
 
@@ -84,6 +88,13 @@ export async function recordFailure(job: WorkJob, output: object, terminal: bool
 // Adopt pre-Discovery jobs too. Their queued data and failures then survive
 // pg-boss retention just like newly reserved work.
 export async function beginWork(queue: WorkQueue, job: WorkJob) {
+  delete job.skipReason;
+  if (queue === 'profile') return transaction(async client => {
+    if (!await adoptProfileWork(client, job)) return undefined;
+    const result = await client.query(`UPDATE crawl_work SET attempts = attempts + 1, updated_at = NOW()
+      WHERE job_id = $1 AND state = 'pending' RETURNING attempts`, [job.id]);
+    return result.rows[0]?.attempts as number | undefined;
+  }, job.signal);
   const key = job.data && typeof job.data === 'object' && 'workKey' in job.data ? job.data.workKey : undefined;
   if (typeof key !== 'string') await database.query(`INSERT INTO crawl_work (queue, key, data, job_id)
     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
@@ -98,6 +109,12 @@ export async function replayWork(queue: WorkQueue, key: string) {
     const { rows: [work] } = await client.query('SELECT * FROM crawl_work WHERE queue = $1 AND key = $2 FOR UPDATE', [queue, key]);
     if (!work) throw new Error('No work record found.');
     if (work.state === 'pending') throw new Error('Work is still pending; inspect or reconcile it before replaying.');
+    if (work.state === 'superseded') throw new Error(`Work was superseded; inspect canonical key ${work.output?.dedup?.canonicalKey ?? 'unknown'}.`);
+    if (queue === 'profile') {
+      const saved = await client.query('SELECT 1 FROM profiles WHERE profile_id::text = $1 OR username = $2',
+        [work.data?.profileId?.toString(), work.data?.username]);
+      if (work.state === 'completed' || saved.rowCount) throw new Error('Profile is already saved/completed. Use enqueue -- <handle> --refresh for an intentional refresh.');
+    }
     const id = randomUUID();
     const sent = await boss.send(queue, { ...work.data, workKey: key }, { id, db: queueDb(client) });
     if (!sent) throw new Error('Replay could not be queued.');
@@ -126,12 +143,16 @@ export async function reconcileWork() {
   }
 }
 
-export const skippedResult = (job: WorkJob): JobResult => ({ id: job.id, status: 'completed', output: { skipped: true } });
+export const skippedResult = (job: WorkJob): JobResult => ({ id: job.id, status: 'completed',
+  output: { skipped: true, reason: job.skipReason ?? 'stale_work' } });
 
 export async function runTrackedJob(queue: WorkQueue, job: WorkJob, run: (job: WorkJob) => Promise<JobResult>) {
   try {
     const attempt = await beginWork(queue, job);
-    if (!attempt) return skippedResult(job);
+    if (!attempt) {
+      if (queue === 'profile') console.log(JSON.stringify({ event: 'profile.skipped', jobId: job.id, reason: job.skipReason ?? 'stale_work' }));
+      return skippedResult(job);
+    }
     const result = await run(job);
     if (result.status !== 'completed') {
       result.output.attempt = attempt;
