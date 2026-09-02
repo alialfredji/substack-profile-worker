@@ -1,0 +1,73 @@
+---
+title: "Publication-led profile card implementation"
+brief: "The approved C card now runs in the production frontend, with resilient link, reading, and subscription interactions."
+kind: "recap"
+localOnly: true
+version: 1
+---
+
+<WireframeBlock><Screen surface="browser" frame="show" html={"<div style=\"display:flex;flex-direction:column;gap:14px;padding:16px;height:100%;box-sizing:border-box\"><div style=\"display:flex;align-items:center\"><h1 style=\"flex:1\">Profiles</h1><small>Showing 1 match</small></div><article class=\"wf-card\" style=\"display:flex;flex-direction:column;gap:14px;padding:18px;max-width:560px\"><header style=\"display:grid;grid-template-columns:44px minmax(0,1fr) auto auto;gap:10px;align-items:center\"><span class=\"wf-pill\">AA</span><div style=\"min-width:0\"><strong style=\"display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\">Ali Alfredji</strong><small style=\"display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\">@alialfredji</small></div><button aria-label=\"Copy profile link\">⧉</button><a href=\"https://substack.com/@alialfredji\" aria-label=\"Open profile\"><span data-icon=\"arrowRight\"></span></a></header><div style=\"display:grid;grid-template-columns:1fr 1fr;gap:18px;padding-bottom:12px;border-bottom:1.4px solid var(--wf-line)\"><div><h2>221</h2><small>subscribers</small></div><div><h2>328</h2><small>followers</small></div></div><div><p>Software Engineer &amp; Product Builder. 10+ years in tech. I share simple, practical field notes on how anyone can use AI, agents, and better workflows…</p><button>Read more</button></div><section class=\"wf-card\" style=\"display:flex;flex-direction:column;gap:10px;padding:14px\"><header style=\"display:grid;grid-template-columns:34px minmax(0,1fr) auto auto;gap:10px;align-items:center\"><span class=\"wf-pill\">MB</span><strong style=\"white-space:nowrap;overflow:hidden;text-overflow:ellipsis\">Modern Builder</strong><button aria-label=\"Copy publication link\">⧉</button><a href=\"https://alialf.substack.com/\" aria-label=\"Open publication\"><span data-icon=\"arrowRight\"></span></a></header><p>Practical field notes on building software, products, and workflows with AI. Future proof yourself to be relevant.</p></section><div style=\"display:grid;grid-template-columns:1fr 1fr;gap:8px\"><a href=\"#\" style=\"padding:12px;text-align:center;border:1.4px solid var(--wf-line);border-radius:var(--wf-radius)\">Message</a><a href=\"#\" data-primary style=\"padding:12px;text-align:center;border-radius:var(--wf-radius)\">Subscribe</a></div></article></div>"} /></WireframeBlock>
+
+The production profile browser now follows the approved publication-led direction.
+Audience scale is visible near identity, long text is bounded without being hidden,
+and profile and publication destinations remain independent. The card grows naturally
+when text expands or more publications exist.
+
+Copy and open are explicit icon actions in both headers. Clipboard success is announced,
+clipboard denial exposes a selected inline URL, and stale async clipboard results are
+ignored after unmount. Subscribe opens one destination directly, presents all named
+choices when several exist, and disappears when none exist.
+
+## Plan alignment
+
+- **Delivered:** selected C hierarchy, one-line names and handles, three-line independent
+  reading controls, 500px desktop base, natural mobile height, honest zero/null counts,
+  full-width publication panels, matched header icons, and no information popups.
+- **Changed:** the production page keeps its existing coordinated light theme. The review
+  artifact's theme toggle remains a comparison aid, not application behavior.
+- **Deferred:** real mobile Safari and screen-reader sessions. Automated accessibility,
+  keyboard, viewport, and DOM behavior are verified in the current environment.
+
+<Columns columns={[
+  {id:"copy-fallback",label:"Clipboard blocked",blocks:[{id:"copy-state",type:"wireframe",data:{surface:"panel",frame:"show",html:"<div style=\"display:flex;flex-direction:column;gap:12px;padding:16px;height:100%;box-sizing:border-box\"><h2>Publication link</h2><p>Copy blocked. Select and copy this link:</p><input aria-label=\"Modern Builder publication link\" value=\"https://alialf.substack.com/\" /><button data-primary>Try copy again</button></div>"}}]},
+  {id:"subscribe-choices",label:"Several publications",blocks:[{id:"subscribe-state",type:"wireframe",data:{surface:"popover",frame:"show",html:"<div style=\"display:flex;flex-direction:column;gap:8px;padding:16px;height:100%;box-sizing:border-box\"><h2>Choose a publication</h2><a href=\"#\">Modern Builder</a><a href=\"#\">Another Journal</a></div>"}}]}
+]} />
+
+The inline fallback never obscures content. The subscription chooser measures available
+space, opens above or below its trigger, bounds its height, dismisses outside or on
+Escape, and returns focus to Subscribe.
+
+<FileTree title="Implementation footprint" entries={[
+  {path:"frontend/src/App.tsx",change:"modified",note:"Routes API results and skeletons through the production card component."},
+  {path:"frontend/src/ProfileCard.tsx",change:"added",note:"Card hierarchy, audience, fallbacks, publications, and shape-matched skeleton."},
+  {path:"frontend/src/ProfileCardContent.tsx",change:"added",note:"Shared copy/open actions and measured inline text expansion."},
+  {path:"frontend/src/PublicationTag.tsx",change:"modified",note:"Replaces the preview popover with a full-width publication panel."},
+  {path:"frontend/src/ProfileActions.tsx",change:"modified",note:"Keeps message/subscribe routing and adds a viewport-aware publication chooser."},
+  {path:"frontend/src/styles.css",change:"modified",note:"Approved C hierarchy, 12/8px shape system, responsive height, and interaction states."},
+  {path:"tests/profile-card.test.ts",change:"added",note:"Seven server-rendered observable-contract regressions."},
+  {path:"scripts/check-profile-card-browser.mjs",change:"added",note:"Repeatable eight-group interaction and responsive browser check."},
+  {path:"README.md",change:"modified",note:"Production browse-profile summary."},
+  {path:"docs/PROFILE_BROWSER.md",change:"modified",note:"Detailed card actions, text, counts, states, and QA command."},
+  {path:"docs/plans/profile-card-options/README.md",change:"modified",note:"Marks the comparison as historical and selected C as implemented."},
+  {path:"docs/plans/profile-card-options/plan.mdx",change:"modified",note:"Records the production handoff and verification boundary."}
+]} />
+
+## Key changes
+
+<TabsBlock orientation="horizontal" tabs={[
+  {id:"panel",label:"Publication panel",blocks:[{id:"panel-diff",type:"diff",data:{filename:"frontend/src/PublicationTag.tsx",language:"tsx",mode:"split",before:"<span className=\"publication-tag\">\n  <a onFocus={show}>\n    <span>{publication.name}</span>\n    <ArrowSquareOut />\n  </a>\n  <button aria-label={`Preview ${publication.name}`}>\n    <Info />\n  </button>\n</span>\n{position && createPortal(\n  <div role=\"tooltip\" className=\"publication-preview\">...</div>,\n  document.body\n)}",after:"<section className=\"publication-tag\" aria-label={publication.name}>\n  <header className=\"publication-heading\">\n    <div className=\"publication-logo\">...</div>\n    <a className=\"publication-name\" href={publication.url}>\n      {publication.name}\n    </a>\n    <ProfileLinkActions url={publication.url}\n      label={`${publication.name} publication`} />\n  </header>\n  <ExpandableText text={publication.heroText ?? fallback}\n    label={`${publication.name} publication`} />\n</section>",annotations:[{side:"before",lines:"1-12",label:"Removed",note:"The hover/focus preview and info button made publication context a separate overlay."},{side:"after",lines:"1-12",label:"Delivered",note:"Publication identity, link controls, and full-width text now share one readable panel."}]}}]},
+  {id:"copy",label:"Copy lifecycle",blocks:[{id:"copy-code",type:"annotated-code",data:{filename:"frontend/src/ProfileCardContent.tsx",language:"tsx",code:"const current = ++operation.current;\nsetState('copying');\ntry {\n  await navigator.clipboard.writeText(url);\n  if (operation.current !== current) return;\n  setState('copied');\n  timer.current = setTimeout(() => setState('idle'), 2000);\n} catch {\n  if (operation.current === current) setState('failed');\n}\n\n{state === 'failed' && <span className=\"copy-fallback\">\n  <span id={helpId}>Copy blocked. Select and copy this link:</span>\n  <input ref={fallback} value={url} readOnly />\n</span>}",annotations:[{lines:"1-9",label:"Generation guard",note:"Only the latest mounted clipboard request may update state."},{lines:"11-14",label:"Recoverable failure",note:"Denied clipboard access exposes the exact URL inline and selects it for manual copy."}]}}]},
+  {id:"reading",label:"Measured reading",blocks:[{id:"reading-code",type:"annotated-code",data:{filename:"frontend/src/ProfileCardContent.tsx",language:"tsx",code:"const measure = () => {\n  if (!active) return;\n  const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);\n  setOverflows(element.scrollHeight > lineHeight * 3 + 1);\n};\nconst observer = new ResizeObserver(measure);\nobserver.observe(element);\ndocument.fonts?.ready.then(measure);\ndocument.fonts?.addEventListener('loadingdone', measure);\nmeasure();",annotations:[{lines:"1-5",label:"Three-line rule",note:"Read more appears only when the real rendered paragraph exceeds three lines."},{lines:"6-10",label:"Responsive and font-safe",note:"Resize and font completion both remeasure overflow; cleanup disconnects every listener."}]}}]},
+  {id:"verification",label:"Verification",blocks:[{id:"verify-code",type:"annotated-code",data:{filename:"scripts/check-profile-card-browser.mjs",language:"javascript",code:"PASS 320/390/768/1440px: header icons, ellipses, full-width descriptions, audience placement, huge counts\nPASS independent Read more / Read less, complete text without clipping\nPASS keyboard copy success and independent new-tab profile/publication destinations\nPASS clipboard-denied manual URL field, selected and focused, without overflow\nPASS multiple-publication chooser: named destinations, Escape focus return, outside dismissal\nPASS missing data and no-publication state retain honest counts and omit Subscribe\nPASS short text has no unnecessary Read more and one publication subscribes directly\nPASS late clipboard failure is ignored after card unmount",annotations:[{lines:"1-8",label:"Browser contract",note:"Synthetic profiles and mocked clipboard calls exercise layout and interaction without database or external writes."}]}}]}
+]} />
+
+## Verification
+
+- TypeScript check, all tests, and optimized production build passed.
+- Tests: 52 total, 45 passed, 7 PostgreSQL integration tests skipped without a test database, 0 failed.
+- Eight browser regression groups passed across 320, 390, 768, and 1440px.
+- Live stored-profile inspection passed at desktop and mobile widths.
+- Optimized local Lighthouse: performance 97, LCP 1.8s, CLS 0.003, total blocking time 130ms.
+- Accessibility automation scored 96. The card-specific avatar contrast finding was fixed;
+  existing low-contrast range/pagination metadata remains outside this card redesign.
+- No message, subscription, database, authenticated API, or real clipboard write was completed.

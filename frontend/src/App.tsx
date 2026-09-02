@@ -1,51 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowDown, ArrowSquareOut, ArrowUp, ArrowLeft, ArrowRight, Database, MagnifyingGlass, SlidersHorizontal, StackSimple, Users, X } from '@phosphor-icons/react';
-import type { ProfileCard, ProfileQuery, ProfilesResponse } from '../../api/contracts';
+import { ArrowDown, ArrowUp, ArrowLeft, ArrowRight, Database, MagnifyingGlass, SlidersHorizontal, StackSimple, Users, X } from '@phosphor-icons/react';
+import type { ProfileQuery, ProfilesResponse } from '../../api/contracts';
 import { PAGE_SIZES } from '../../api/contracts';
 import { QueueHealth } from './QueueHealth';
-import { PublicationTag } from './PublicationTag';
-import { ProfileActions } from './ProfileActions';
+import { ProfileCardSkeleton, ProfileCardView } from './ProfileCard';
 
 const number = new Intl.NumberFormat('en-US');
-
-function Card({ profile }: { profile: ProfileCard }) {
-  const [imageState, setImageState] = useState<'loading' | 'loaded' | 'failed'>('loading');
-  const hasImage = Boolean(profile.avatarUrl) && imageState !== 'failed';
-  const initials = profile.name.split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
-  return (
-    <article className="profile-card">
-      <div className="card-top">
-        <div className={`avatar${hasImage && imageState === 'loading' ? ' avatar-loading' : ''}`} aria-hidden="true">
-          {(!hasImage || imageState !== 'loaded') && <span>{initials}</span>}
-          {hasImage && <img src={profile.avatarUrl!} alt="" loading="lazy" decoding="async" width={42} height={42}
-            className={imageState === 'loaded' ? 'loaded' : ''} referrerPolicy="no-referrer"
-            onLoad={() => setImageState('loaded')} onError={() => setImageState('failed')} />}
-        </div>
-        <div className="identity"><h2><a className="profile-link" href={profile.profileUrl} target="_blank" rel="noopener noreferrer"
-          aria-label={`Open ${profile.name} on Substack (opens in a new tab)`}>{profile.name}</a></h2><span>@{profile.username}</span></div>
-        <ArrowSquareOut className="external-icon" size={18} aria-hidden="true" />
-      </div>
-      <p className={`bio${profile.description ? '' : ' missing'}`}>{profile.description ?? 'This profile has no bio yet.'}</p>
-      {profile.publications.length > 0 && <div className="publication-tags" aria-label="Publications">
-        {profile.publications.map(publication => <PublicationTag key={publication.url} publication={publication} />)}
-      </div>}
-      <div className="card-bottom">
-        <div className="audience-counts">
-        <span className="subscribers"><Users size={16} aria-hidden="true" />
-          <strong>{profile.subscriberCount === null ? 'Not available' : number.format(BigInt(profile.subscriberCount))}</strong>
-          <span>subscribers</span>
-          {profile.subscriberCount === '0' && <span>({profile.subscriberCountVisibility === 'hidden'
-            ? 'hidden' : profile.subscriberCountVisibility === 'public' ? 'not hidden' : 'visibility unknown'})</span>}
-        </span>
-        <span className="subscribers followers"><strong>{profile.followerCount === null ? 'Not available' : number.format(BigInt(profile.followerCount))}</strong><span>followers</span></span>
-        </div>
-        <span className="visit">View profile <ArrowRight size={14} aria-hidden="true" /></span>
-      </div>
-      <ProfileActions profile={profile} />
-    </article>
-  );
-}
 
 function Pagination({ label, page, data, loading, onChange }: {
   label: string; page: number; data?: ProfilesResponse; loading: boolean; onChange: (page: number) => void;
@@ -166,13 +127,11 @@ function Profiles() {
 
         <section className="filter-panel" aria-label="Profile filters">
           <div className="search-control">
-            <label htmlFor="profile-search">Search profiles</label>
             <div className="search-input-wrap"><MagnifyingGlass size={18} aria-hidden="true" />
               <input id="profile-search" type="search" placeholder="Name, @username, bio, or publication" maxLength={200}
-                value={search} onChange={event => setSearch(event.target.value)} aria-describedby="search-help" autoComplete="off" />
+                value={search} onChange={event => setSearch(event.target.value)} aria-label="Search profiles" autoComplete="off" />
               {search && <button type="button" aria-label="Clear search" onClick={() => setSearch('')}><X size={16} aria-hidden="true" /></button>}
             </div>
-            <p id="search-help">Includes bios and publication descriptions. Single-word name searches also handle typos (3+ characters).</p>
           </div>
           <div className="filter-heading"><SlidersHorizontal size={17} aria-hidden="true" /><h2>Subscriber range</h2></div>
           <form onSubmit={applyRange} className="filters">
@@ -208,9 +167,9 @@ function Profiles() {
           </div>
           <p className="sr-only" role="status">{loading ? 'Loading profiles' : error ? 'Could not load profiles' : `${data?.total ?? 0} profiles. Page ${query.page}.`}</p>
 
-          {loading && !data ? <div className="profile-grid" aria-hidden="true">{Array.from({ length: query.pageSize ?? 10 }, (_, i) => <div className="skeleton-card" key={i}><div className="skeleton-head"><div className="skeleton-avatar" /><div className="skeleton-name" /></div><div className="skeleton-line" /><div className="skeleton-line short" /><div className="skeleton-foot" /></div>)}</div>
+          {loading && !data ? <div className="profile-grid" aria-hidden="true">{Array.from({ length: query.pageSize ?? 10 }, (_, i) => <ProfileCardSkeleton key={i} />)}</div>
             : error ? <div className="empty-state" role="alert"><Database size={28} /><h2>Connection interrupted</h2><p>{error}</p><button className="button primary" onClick={() => { setResult(undefined); setRetry(current => current + 1); }}>Try again</button></div>
-            : data?.profiles.length ? <div className={`profile-grid${loading ? ' refreshing' : ''}`}>{data.profiles.map(profile => <Card key={`${profile.id}:${profile.avatarUrl}`} profile={profile} />)}</div>
+            : data?.profiles.length ? <div className={`profile-grid${loading ? ' refreshing' : ''}`}>{data.profiles.map(profile => <ProfileCardView key={`${profile.id}:${profile.avatarUrl}`} profile={profile} />)}</div>
             : <div className="empty-state"><Users size={30} /><h2>{filtered ? 'No matching profiles' : 'Your collection starts here'}</h2><p>{filtered ? 'Try fewer keywords or a wider subscriber range.' : 'Run the profile worker to collect your first Substack profiles.'}</p>{filtered && <button className="button" onClick={clearRange}>Clear filters</button>}</div>}
 
           <Pagination label="Profile pagination bottom" page={query.page} data={data} loading={loading} onChange={changePage} />

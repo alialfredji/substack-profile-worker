@@ -1,0 +1,70 @@
+---
+title: "Profile card design options"
+brief: "Three responsive directions using the existing profile data and navigation actions."
+version: 4
+---
+
+## Selected direction
+
+The user selected **C. Publication**. The refinement puts audience below identity, gives publication descriptions full panel width, and keeps less-frequent reading behind inline expansion. The canvas retains all three layouts. The [interactive comparison](http://127.0.0.1:8097/?direction=publication&standalone=1) provides responsive React cards, copy controls, and testable edge cases at full fidelity.
+
+This began as a component-level review and now records the target implemented in the
+production frontend. Production routes, filtering, search, pagination, API contracts,
+and worker behavior stayed out of scope.
+
+## Pre-implementation audit
+
+`frontend/src/App.tsx:Card` renders a 42px avatar, name, username, full bio, publication tags, subscriber and follower counts, and `ProfileActions`. `frontend/src/styles.css` supplies locally bundled Geist, a light monochrome palette, 9px cards, thin borders, and two-column results that collapse on mobile. Approximate existing dials: DESIGN_VARIANCE 3, MOTION_INTENSITY 3, VISUAL_DENSITY 6.
+
+Preserve the real photos, initials fallback, access to full bios, separate publication links, keyboard operation, and stored unavailable/zero counts. Improve small text, weak hierarchy, touch target sizes, and ambiguous whole-card navigation. The current stretched name link makes unused card space navigable; these concepts deliberately limit profile navigation to the name and arrow so users can select text safely.
+
+The current page is a local read-only product interface, not a marketing site. The requested design-taste-frontend skill is applied contextually: audit, preservation, typography, restrained motion, responsiveness, and contrast. Marketing heroes, generated decorative imagery, dramatic motion, and new UI frameworks are not relevant. These concepts reuse native CSS, Geist, and the installed Phosphor icon family; they do not claim to be an official Vercel or other design-system implementation.
+
+## Action contract
+
+| Action | A. Balanced | B. Compact | C. Publication |
+| --- | --- | --- | --- |
+| View profile | Name and header arrow | Name and header arrow | Name and header arrow |
+| Message | Secondary bottom action | Primary right-hand action, bottom on mobile | Secondary bottom action |
+| Subscribe | Primary bottom action | Secondary right-hand action, bottom on mobile | Primary bottom action |
+| Copy profile link | Header copy icon | Header copy icon | Header copy icon |
+| Open publication | Title or header arrow | Title or header arrow | Panel title or header arrow |
+| Copy publication link | Header copy icon | Header copy icon | Panel header copy icon |
+| Full bio / publication text | Inline Read more / less | Inline Read more / less | Inline Read more / less |
+
+All three preserve the existing destination rules: `messageUrl(id, name)` with profile fallback, a publication origin plus `/subscribe`, a named chooser for multiple publications, and no Subscribe action for zero publications. All external destinations use a new tab with `noopener noreferrer`; nothing sends a message, subscribes, or follows automatically. Synthetic second-publication fixtures have no live destination.
+
+There is no info button, dialog, or information popup. Each description initially shows up to three lines and expands independently in place. Copy actions confirm success and reveal a selectable inline URL if clipboard access fails. Subscribe alone retains a chooser for multiple publications, dismissible outside or with Escape.
+
+## Responsive and state rules
+
+All directions use a consistent radius scale: 12px cards, 8px controls, circular portraits, and 8px publication art. Monochrome semantic tokens provide light and dark modes; system preference is the initial theme and the review includes an explicit toggle. Only pressed-state motion is used, disabled for reduced motion.
+
+A and C use two desktop columns and one column below 768px. B uses desktop lanes for identity/content, metrics, and actions, then stacks those sections below 768px. No action requires hover. Long profile names, handles, and publication names truncate to one line; full text remains in the accessible link names. Bio and publication descriptions use independent three-line previews. C starts with a 500px minimum desktop card and natural-height mobile cards; expanded text and multiple publications grow the card, never clip it.
+
+C groups subscribers and followers directly below identity, before the bio, so audience can be compared without scanning to the bottom. The word beside subscribers is removed at the user's request; raw values, including zero, are unchanged. Null counts remain Unavailable. Counts are stored snapshots, without inferred audience growth or subscriber status.
+
+The comparison includes stored examples, multiple publications, missing fields, long content, zero/hidden counts, shape-matched static skeletons, load failure with retry, and empty results with clear filters. Retry and clear filters restore the example fixture only; they do not query the production API.
+
+## Implemented production handoff
+
+1. Production card rendering follows C: audience beneath identity, one-line ellipses,
+   independently expandable descriptions, and natural growth from a 500px desktop base.
+2. Destination generation remains in `frontend/src/profile-actions.ts` and
+   `ProfileActions.tsx`, retaining the exact `ProfileCard` / `ProfilePublication`
+   API shape and the no/one/multiple-publication Subscribe rules.
+3. Publications render as full-width panels without popovers. Profile and publication
+   headers share separate copy/open actions, success/error feedback, keyboard operation,
+   and fallback imagery. Production keeps the coordinated light page theme.
+4. React server-render regression coverage verifies the stable observable markup and
+   destination variants. Browser QA covers measured overflow, clipboard state, chooser
+   focus/dismissal, and the 320/390/768/1440px responsive layouts.
+5. The profile-browser reference and root README describe the production behavior.
+   No database migration is required.
+
+## Review verification
+
+Use the interactive comparison to switch A/B/C, light/dark, and each fixture. Inspect 320px and 390px mobile layouts as well as desktop. Expand and collapse each text block independently. Test copy success and clipboard denial. Open the subscription chooser and verify each publication is independent. Inspect external URLs without sending messages or completing subscriptions. See the adjacent README for repeatable local commands and verification status.
+
+Direction C is selected and implemented. The comparison and canvas remain historical
+approval artifacts; production verification belongs to the application test and QA flow.

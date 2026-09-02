@@ -1,0 +1,6 @@
+# Downloaded visual references and local review metadata are not production assets.
+assets/*.png
+assets/*.jpeg
+assets/*.webp
+.plan-url
+dist/

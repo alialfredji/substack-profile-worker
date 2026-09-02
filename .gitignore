@@ -1,6 +1,26 @@
 node_modules/
 dist/
 .env
+.env.*
+!.env.example
 .DS_Store
 data/
 downloads/
+
+# Local credentials and private keys
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+
+# Local databases, logs, and generated metadata
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.dump
+.plan-url
+coverage/
+.vite/
+*.tsbuildinfo

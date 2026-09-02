@@ -88,13 +88,18 @@ right after the cards. Search by name, username, bio, or publication name/descri
 results update after a 250 ms typing pause and default to best match. Single-word
 name/handle searches of at least three characters also match substrings and typos.
 Each card has name, handle, bio, photo, stored subscriber and follower counts.
-Publication tags open the publication; hover, keyboard focus, or the preview button
-shows its logo and description. Multiple publications appear as separate tags.
+Counts sit below the identity; subscriber visibility labels are omitted without
+changing stored values. Names and handles truncate to one line. Bio and publication
+descriptions show up to three lines, with independent **Read more / Read less**
+controls for longer text. Each publication has its own full-width panel. Profile
+and publication headers have matching top-right copy/open icons; names also open
+their respective destination. Copy success is confirmed, with a selectable inline
+URL fallback if clipboard access is blocked. There are no information popups.
 **Message** opens the person's Substack conversation; **Subscribe** opens a
 publication's signup page, with a chooser when several publications are available.
 Subscribe is hidden when no usable publication is stored. These links open new tabs;
 you complete any message or subscription on Substack. No Follow button is included.
-Click the rest of a card to open its profile in a new tab. Sort highest/lowest
+The rest of each card is selectable text, not a navigation link. Sort highest/lowest
 first, or apply an inclusive minimum/maximum subscriber range; leave either bound
 blank for no limit. Changing filters, order, or page size resets to page 1; changing
 or clearing filters preserves page size. Unknown counts sort

@@ -9,8 +9,24 @@ No worker or queue code is imported at API startup. The API connection sets Post
 
 ## Profile actions
 
+Cards use the approved publication-led design. Subscriber and follower counts sit
+below the identity, before the bio; zero remains zero and unavailable values remain
+Unavailable, without a visibility word beside subscribers. Profile names, handles,
+and publication names truncate to one line while retaining their full accessible text.
+Bio and publication descriptions start at three lines, with independent **Read more /
+Read less** controls only when the text overflows. Publication descriptions use the
+full panel width. Desktop cards have a 500px minimum height; mobile cards use natural
+height, and expansion or multiple publications can grow either layout.
+
+Each profile and publication has separate copy and open icons in its top-right
+corner, with matching 44px targets. Names also open their respective destination.
+Copy buttons copy the profile or publication URL, never the signup URL. A checkmark
+and accessible status confirm success; blocked clipboard access reveals a focused,
+selectable inline URL field for manual copying. There are no information popups.
+The rest of the card is selectable text, not a stretched navigation target.
+
 Cards include **Message** and, when a usable authored publication is stored,
-**Subscribe**, alongside the existing **View profile** link. No Follow button is included.
+**Subscribe** in the bottom action row. No Follow button is included.
 All destination links open new tabs with `rel="noopener noreferrer"`.
 
 - **Message** uses `https://open.substack.com/chat/dm/user/<id>-<name-slug>`.
@@ -19,15 +35,16 @@ All destination links open new tabs with `rel="noopener noreferrer"`.
   instead, with a tooltip explaining the fallback.
 - **Subscribe** opens the publication URL's origin plus `/subscribe`. Multiple
   usable publications open a native expandable chooser of publication links;
-  no publication is chosen automatically. With none, Subscribe is hidden.
+  no publication is chosen automatically. Escape closes the chooser and restores
+  focus to its trigger; an outside press also dismisses it. With none, Subscribe is hidden.
 
 These are navigation links, not completed actions. The reader signs in, writes and
 sends messages, or completes signup on Substack. Recipient settings can restrict
 messages; a subscription page may offer plans or a pledge to an existing subscriber.
 Opening Message can initialize an empty conversation. The tool does not store
 credentials, call authenticated write APIs, or track message/subscription state.
-Action controls sit above the card's stretched profile link and remain independently
-keyboard accessible. Backend contracts and database behavior are unchanged.
+All controls remain independently keyboard accessible. Backend contracts and
+database behavior are unchanged.
 
 See the dated [profile action research](PROFILE_ACTIONS_RESEARCH.md) for route
 evidence and limits, including unverified mobile, signed-out and custom-domain flows.
@@ -69,8 +86,8 @@ Only these fields are projected, never entire publication objects or raw profile
 
 Subscriber visibility is `public` when raw `payload.subscriberCount` is numeric,
 `hidden` when it is explicitly null and `subscriberCountString` is “See subscribers”,
-and `unknown` otherwise. For zero counts only, cards append `(hidden)`, `(not hidden)`,
-or `(visibility unknown)`. “Hidden” describes a count not exposed in this payload;
+and `unknown` otherwise. This field remains in the API contract but is not displayed
+on cards. “Hidden” describes a count not exposed in this payload;
 it is not proof of an author privacy choice. The unrelated `hasHiddenPublicationUsers`
 flag is not used. Stored counts, ordering, and filtering remain unchanged.
 
@@ -146,6 +163,26 @@ Search tests additionally cover migration backfill/reruns, automatic refresh,
 weighted ranking, substring/typo/prefix/Unicode queries, short terms, punctuation,
 multiple publications, invalid payload shapes, count precision, and index eligibility.
 
+Card regression tests render the production React component and verify separate
+profile/publication links and copy controls, safe new-tab destinations, subscriber
+chooser variants, zero versus unavailable counts, full description text, and the
+absence of information popups. Browser verification is also needed for text
+measurement, clipboard feedback/fallback, focus, and responsive layout; server-rendered
+markup tests do not exercise those interactions.
+
+For repeatable browser regression checks, start the frontend/API with `npm run dev:web`
+and use an installed `agent-browser` CLI:
+
+```sh
+rtk proxy node scripts/check-profile-card-browser.mjs http://127.0.0.1:5173
+```
+
+The script exercises synthetic profiles inside an isolated browser, with mocked
+clipboard writes and no database writes. It checks card interactions and responsive
+layouts without completing any external message or subscription. This optional check
+is separate from `npm test`; it does not establish real-device Safari or screen-reader
+compatibility.
+
 ## Queue Health navigation
 
 The header also links to the read-only [Queue Health view](QUEUE_HEALTH.md).
@@ -155,6 +192,11 @@ the directory is open. `API_DATABASE_URL` optionally supplies a restricted login
 for both read-only routes, falling back to the original `DATABASE_URL`.
 
 ## Design and package sources
+
+The [profile card design review](plans/profile-card-options/README.md) contains
+the original three responsive directions and their action mappings. The selected
+and refined C direction is implemented in the production frontend. The isolated
+comparison remains a historical review tool, not the running profile directory.
 
 The UI borrows restrained borders, monochrome surfaces, and Geist typography from
 [Vercel](https://vercel.com/); it is not an official Vercel component implementation.
@@ -171,11 +213,10 @@ Search debounces by 250 ms, resets to page 1, and preserves subscriber bounds/pa
 Existing cards stay visible but dimmed while results refresh; obsolete requests are
 aborted. Clear search preserves subscriber filters; Clear filters resets search and
 bounds, retaining page size. Clearing a relevance search restores highest subscribers.
-Publication tags are independent links above a stretched profile link (no nested anchors).
-Hover/focus opens a viewport-bounded preview; the adjacent preview button supports
-touch and keyboard activation. Escape, outside press, scrolling the page, or leaving
-the preview dismisses it. Images load only when a preview opens. The existing light,
-monochrome design is preserved rather than introducing a new theme or component library.
+Publication panels contain independent title/open links, a copy button, and inline
+expandable text (no nested anchors or hover previews). The existing light,
+monochrome page design is preserved; the review's theme switcher is not introduced
+into production.
 Initial loading skeletons match the selected page size. Avatars use native lazy loading and
 asynchronous decoding, with a fixed-size initials placeholder that pulses until
 load or failure. Loaded photos fade in; failed photos retain initials. Reduced-motion
