@@ -20,6 +20,7 @@ services:
       - /Users/admin/dev/personal-server/secrets/apps/substack-discovery.env
     networks:
       - database
+      - egress
 
   api:
     image: substack-discovery-api:local
@@ -60,6 +61,8 @@ services:
       - edge
 
 networks:
+  egress:
+    name: substack-discovery-egress
   edge:
     external: true
     name: personal-server-edge

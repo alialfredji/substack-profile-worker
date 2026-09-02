@@ -4,7 +4,9 @@ The production image has independent `crawler`, `api`, and `frontend` targets.
 mac13 runs them as separate services from [`deploy/mac13/compose.yml`](../deploy/mac13/compose.yml),
 so updating one component does not restart the others. The API and frontend are
 separate in production; Caddy sends `/api/*` to the API and all other requests to
-the static frontend. No application or database port is published on the host.
+the static frontend. The crawler joins a project-scoped egress network for Substack
+requests and the internal database network; it does not join Caddy's edge network.
+No application or database port is published on the host.
 
 ## Build and deploy a component
 
