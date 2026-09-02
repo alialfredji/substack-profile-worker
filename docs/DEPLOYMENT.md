@@ -8,8 +8,9 @@ the static frontend. No application or database port is published on the host.
 
 ## Build and deploy a component
 
-Update the mac13 checkout with `git pull --ff-only`, record the revision, then build
-and replace only the required service:
+Connect from the authorized Mac with `ssh -A mac13` so the private repository uses
+the forwarded GitHub key. Update the checkout with `git pull --ff-only`, record the
+revision, then build and replace only the required service:
 
 ```sh
 cd /Users/admin/dev/personal-server/apps/substack-discovery
