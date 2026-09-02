@@ -126,8 +126,11 @@ The API remains read-only and never runs migrations. The existing Docker image
 continues to run the worker only.
 
 The project still has one npm package and lockfile, with separate `api/` and
-`frontend/` folders so a future workspace split is straightforward. See
-[the profile browser reference](docs/PROFILE_BROWSER.md) for the API contract.
+`frontend/` folders so a future workspace split is straightforward. The Dockerfile
+also exposes independent production targets for the crawler, API, and frontend; see
+[Deployment](docs/DEPLOYMENT.md) for repeatable mac13 deploys and private remote
+database access. See [the profile browser reference](docs/PROFILE_BROWSER.md) for
+the API contract.
 
 ## Watch queue health
 

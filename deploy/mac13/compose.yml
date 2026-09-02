@@ -1,0 +1,68 @@
+name: substack-discovery
+
+x-build: &build
+  context: ../..
+  dockerfile: Dockerfile
+  args:
+    VCS_REF: ${VCS_REF:-unknown}
+
+services:
+  crawler:
+    image: substack-discovery-crawler:local
+    build:
+      <<: *build
+      target: crawler
+    container_name: ps-substack-discovery-crawler
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    env_file:
+      - /Users/admin/dev/personal-server/secrets/apps/substack-discovery.env
+    networks:
+      - database
+
+  api:
+    image: substack-discovery-api:local
+    build:
+      <<: *build
+      target: api
+    container_name: ps-substack-discovery-api
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    env_file:
+      - /Users/admin/dev/personal-server/secrets/apps/substack-discovery.env
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: "3001"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/profiles?pageSize=10').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - edge
+      - database
+
+  frontend:
+    image: substack-discovery-frontend:local
+    build:
+      <<: *build
+      target: frontend
+    container_name: ps-substack-discovery-frontend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - edge
+
+networks:
+  edge:
+    external: true
+    name: personal-server-edge
+  database:
+    external: true
+    name: personal-server-database

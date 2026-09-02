@@ -7,6 +7,7 @@ import { createQueueHealthReader } from './queue-health.js';
 
 const port = Number(process.env.API_PORT ?? '3001');
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('API_PORT must be between 1 and 65535.');
+const host = process.env.API_HOST ?? '127.0.0.1';
 
 // This process never imports or starts the worker or its queue.
 const database = new Pool({
@@ -30,7 +31,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => { void app.close(); });
 }
 try {
-  await app.listen({ port, host: '127.0.0.1' });
+  await app.listen({ port, host });
 } catch (error) {
   app.log.error(error);
   await app.close();

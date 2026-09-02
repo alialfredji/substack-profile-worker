@@ -19,7 +19,9 @@ services:
       retries: 15
 
   app:
-    build: .
+    build:
+      context: .
+      target: crawler
     environment:
       DATABASE_URL: postgres://substack:substack@postgres:5432/substack
       SUBSTACK_MIN_DELAY_MS: "0"

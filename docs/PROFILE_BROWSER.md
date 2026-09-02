@@ -148,10 +148,12 @@ and [trigram indexes and similarity](https://www.postgresql.org/docs/17/pgtrgm.h
 
 See [README](../README.md#browse-profiles) for startup commands. `npm run check`
 checks worker, API and frontend TypeScript; `npm run build` builds all three.
-`npm run build:worker` preserves the original worker-only Docker build.
-`npm run build:web` writes `dist/api/` and `dist/frontend/`. `npm run start:web`
+`npm run build:worker`, `npm run build:api`, and `npm run build:frontend` build each
+component independently; `npm run build:web` builds the latter two. `npm run start:web`
 serves both on port 3001. Dev uses a same-origin Vite proxy; no broad CORS is enabled.
-This has no auth and must not be exposed publicly without adding access controls.
+`API_HOST` defaults to `127.0.0.1`; container deployments set it to `0.0.0.0` on a
+private Docker network. The production frontend and API are separate containers,
+with Caddy preserving the same-origin `/api` path. See [Deployment](DEPLOYMENT.md).
 
 `npm test` includes Fastify injection tests for validation and errors. Set
 `PROFILE_TEST_DATABASE_URL` to run PostgreSQL tests in isolated schemas. API database
