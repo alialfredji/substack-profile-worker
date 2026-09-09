@@ -55,6 +55,12 @@ No background API sampler runs when the page is not requested. Failed reads are
 not cached. Query cost is therefore independent of the number of tabs on one API
 process during each cache interval.
 
+Production-sized databases require `npm run migrate:dashboard` once with the writer
+connection. Migration 004 creates its indexes concurrently and is safe to rerun.
+The rate-limit read materializes only future pg-boss jobs before looking up their
+durable work, while active jobs use a partial pg-boss child-table index; neither
+metric scans the full live queue.
+
 `observedAt` is the database time at the start of the light read; `slowObservedAt`
 dates totals/history. Each queue's `capturedAt` comes from pg-boss `monitor_on`.
 These queries are successive read snapshots, not one atomic transaction, so values

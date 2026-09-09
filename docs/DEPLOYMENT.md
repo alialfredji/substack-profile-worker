@@ -29,6 +29,12 @@ Validate the Compose model before deployment with:
 /Users/admin/.orbstack/bin/docker-compose -f deploy/mac13/compose.yml config --quiet
 ```
 
+For the Queue Health performance migration, create a recovery point and run
+`npm run migrate:dashboard` with the server-side writer `DATABASE_URL` before replacing
+the API. The indexes are additive and concurrent. Roll back with `DROP INDEX CONCURRENTLY`
+for the seven index names in `migrations/004-dashboard-indexes.sql`; the API query remains
+compatible with an index rollback, although it will be slower.
+
 Server credentials belong only in
 `/Users/admin/dev/personal-server/secrets/apps/substack-discovery.env`. The file must
 define `DATABASE_URL` and `API_DATABASE_URL` for the internal `postgres:5432`

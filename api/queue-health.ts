@@ -95,17 +95,28 @@ export function createQueueHealthReader(database: Pick<Pool, 'query'>, schema = 
         (SELECT max(updated_at) FROM crawl_work WHERE queue = q.name AND state = 'completed') AS "lastCompletedAt"
       FROM ${queueSchema}.queue q WHERE name = ANY($1)`, [queues]);
     const { rows: activity } = await database.query<ActivityRow>(`
-      SELECT j.name,
-        count(*) FILTER (WHERE j.state IN ('created', 'retry') AND j.start_after > NOW()
-          AND w.state = 'pending' AND w.output->>'code' = 'RATE_LIMITED' AND w.output->>'scope' = 'job'
-          AND w.output->>'deferredUntil' = to_char(j.start_after AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))::int AS "rateLimited",
-        min(j.start_after) FILTER (WHERE j.state IN ('created', 'retry') AND j.start_after > NOW()
-          AND w.state = 'pending' AND w.output->>'code' = 'RATE_LIMITED' AND w.output->>'scope' = 'job'
-          AND w.output->>'deferredUntil' = to_char(j.start_after AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS "nextRetryAt",
-        min(j.started_on) FILTER (WHERE j.state = 'active') AS "oldestActiveAt",
-        count(*) FILTER (WHERE j.state = 'active' AND j.started_on + make_interval(secs => j.expire_seconds + 30) < NOW())::int AS "overdueActive"
-      FROM ${queueSchema}.job j LEFT JOIN crawl_work w ON w.job_id = j.id AND w.queue = j.name
-      WHERE j.name = ANY($1) AND j.state IN ('created', 'retry', 'active') GROUP BY j.name`, [queues]);
+      SELECT q.name,
+        COALESCE(rate_limited.count, 0)::int AS "rateLimited",
+        rate_limited.next_retry_at AS "nextRetryAt",
+        active.oldest_active_at AS "oldestActiveAt",
+        COALESCE(active.overdue, 0)::int AS "overdueActive"
+      FROM unnest($1::text[]) AS q(name)
+      LEFT JOIN LATERAL (
+        WITH future_jobs AS MATERIALIZED (
+          SELECT id, name, start_after FROM ${queueSchema}.job
+          WHERE name = q.name AND state < 'active' AND NOT blocked AND start_after > NOW()
+        )
+        SELECT count(*) AS count, min(j.start_after) AS next_retry_at
+        FROM future_jobs j JOIN crawl_work w ON w.job_id = j.id AND w.queue = j.name
+        WHERE w.state = 'pending'
+          AND w.output->>'code' = 'RATE_LIMITED' AND w.output->>'scope' = 'job'
+          AND w.output->>'deferredUntil' = to_char(j.start_after AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      ) rate_limited ON true
+      LEFT JOIN LATERAL (
+        SELECT min(j.started_on) AS oldest_active_at,
+          count(*) FILTER (WHERE j.started_on + make_interval(secs => j.expire_seconds + 30) < NOW()) AS overdue
+        FROM ${queueSchema}.job j WHERE j.name = q.name AND j.state = 'active'
+      ) active ON true`, [queues]);
     const { rows: failures } = await database.query<FailureRow>(`
       SELECT job_id AS "jobId", queue, last_error->>'code' AS code, last_error->>'stage' AS stage,
         attempts, updated_at AS "failedAt" FROM crawl_work WHERE state = 'failed' AND queue = ANY($1)

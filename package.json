@@ -18,6 +18,7 @@
     "build:frontend": "tsc -p frontend/tsconfig.json && vite build --config frontend/vite.config.ts",
     "build:web": "npm run build:api && npm run build:frontend",
     "check": "tsc --noEmit && tsc -p api/tsconfig.json --noEmit && tsc -p frontend/tsconfig.json",
+    "migrate:dashboard": "node --env-file-if-exists=.env scripts/migrate-dashboard-indexes.mjs",
     "migrate:search": "node --env-file-if-exists=.env scripts/migrate-profile-search.mjs",
     "test": "node --import tsx --test tests/*.test.ts",
     "start": "node --env-file-if-exists=.env dist/main.js",

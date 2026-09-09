@@ -69,6 +69,7 @@ With PostgreSQL running and some profiles collected:
 ```sh
 npm ci
 npm run migrate:search
+npm run migrate:dashboard
 npm run dev:web
 ```
 
@@ -144,6 +145,9 @@ Restart existing workers to enable the new 10-second queue collection and seven-
 history/warning retention. The page shows sample age and labels stale counts honestly;
 refreshing the page does not refresh the pg-boss collector. Short jobs can finish
 between samples, so recent saves/completions also establish progress.
+Run `npm run migrate:dashboard` once with the writer `DATABASE_URL` before using this
+view on a large database. It creates concurrent, additive indexes for progress,
+queue activity, recent failures, and profile ordering without stopping the crawler.
 Set `API_DATABASE_URL` to use a separate SELECT-only login; otherwise the existing
 local database URL is reused with read-only transactions. See [Queue Health](docs/QUEUE_HEALTH.md)
 for metric meanings, freshness rules, permissions, and [implementation decisions](docs/QUEUE_HEALTH_DECISIONS.md).
