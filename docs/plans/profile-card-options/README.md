@@ -35,7 +35,7 @@ multiple-publication test is explicitly synthetic and has no external destinatio
 The optional local Plan viewer uses:
 
 ```sh
-rtk proxy bash /Users/alialfredji/.agents/skills/visual-plan/scripts/local-viewer.sh serve /Users/alialfredji/dev/vibe-code/substack-profile-worker/docs/plans
+bash ~/.agents/skills/visual-plan/scripts/local-viewer.sh serve "$PWD/docs/plans"
 ```
 
 ## Data and assets
