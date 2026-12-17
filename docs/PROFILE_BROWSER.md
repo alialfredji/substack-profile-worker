@@ -146,7 +146,7 @@ and [trigram indexes and similarity](https://www.postgresql.org/docs/17/pgtrgm.h
 
 ## Running and verifying
 
-See [README](../README.md#browse-profiles) for startup commands. `npm run check`
+See [the full guide](GUIDE.md#browse-profiles) for startup commands. `npm run check`
 checks worker, API and frontend TypeScript; `npm run build` builds all three.
 `npm run build:worker`, `npm run build:api`, and `npm run build:frontend` build each
 component independently; `npm run build:web` builds the latter two. `npm run start:web`
